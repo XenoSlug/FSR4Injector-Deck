@@ -66,6 +66,9 @@ export const isCybomanVariant = (v?: VariantId) => v === "4.1.2l-exact" || v ===
 
 export const MB = (b: number) => `${(b / 2 ** 20).toFixed(0)} MB`;
 
+export const SIGNER_WARNING = "Official AMD Lite probably won't work in this game: its FidelityFX DLL is not signed by AMD, and " +
+  "AMD's FSR4 refuses DLLs signed by anyone else.";
+
 export const ANTICHEAT_WARNING =
   "Anti-cheat detected: modified Cyboman DLLs MUST ONLY be used in single-player / offline games. " +
   "Using modified or injected DLLs here can get your account banned.";

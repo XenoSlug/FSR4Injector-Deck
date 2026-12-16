@@ -56,17 +56,19 @@ const ok = (s, extra = {}) => ({ ok: true, state: s, ...extra });
 
 /** The panel with a Steam whose launch options read back what was last set (DLO's by default). */
 function panel() {
-  const options = {}, applied = [], copied = [], steam = {}, modals = [];
+  const options = {}, applied = [], copied = [], steam = {}, modals = [], deckyCalls = [];
   const h = harness({
     ui: {
       showModal: el => { modals.push(el); return el; },
     },
     globals: {
+      DeckyBackend: { call: async (...args) => { deckyCalls.push(args); return true; } },
       appStore: { GetAppOverviewByAppID: id => ({ 1817070: [2, 22], 2: [2, 28], 4: [2, 22], 5: [2, 1, 36, 38] }[id]
         ? { store_category: { 1817070: [2, 22], 2: [2, 28], 4: [2, 22], 5: [2, 1, 36, 38] }[id] } : null) },
       SteamClient: {
         Apps: {
           RegisterForAppDetails(appid, fn) {
+            if (steam.failRead === appid) throw new Error('Steam did not answer');
             if (steam.stale?.[appid] !== undefined) Promise.resolve().then(() => fn({ strLaunchOptions: steam.stale[appid] }));
             Promise.resolve().then(() => fn({ strLaunchOptions: options[appid] ?? DLO }));
             return { unregister() {} };
@@ -78,7 +80,7 @@ function panel() {
       navigator: { clipboard: { writeText: async t => { copied.push(t); } } },
     },
   });
-  return Object.assign(h, { applied, copied, steam, options, modals });
+  return Object.assign(h, { applied, copied, steam, options, modals, deckyCalls });
 }
 
 const pending = (h, name) => h.calls.some(c => c.name === name && !c.settled);
@@ -351,11 +353,83 @@ test('About page shows dual credits and updates', async () => {
   tree = h.render();
   assert.match(text(tree), /Version 2\.0\.0/);
   assert.match(text(tree), /zgauthier2000\/fsr4-shader-performance-overrides/);
-  button(tree, 'Check for updates').props.onClick();
+  assert.match(text(tree), /Checked automatically once a day\./);
+  h.respond('check_for_updates', { ok: true, current_version: '2.0.0', update_available: false, download_available: false });
   await settle();
-  h.respond('check_for_updates', { ok: true, current_version: '2.0.0', latest_version: '2.1.0', update_available: true, download_available: true, size: 2 * 2 ** 20 });
+  assert.match(text(h.render()), /Up to date/);
+  button(h.render(), 'Check for updates').props.onClick();
+  await settle();
+  h.respond('check_for_updates', {
+    ok: true, current_version: '2.0.0', latest_version: '2.1.0', update_available: true,
+    download_available: true, size: 2 * 2 ** 20, notes: '### ✨ Added\n- **Updater:** automatic checks.',
+  });
   await settle();
   assert.match(text(h.render()), /Update available \| Version 2\.1\.0/);
+  assert.ok(find(h.render(), 'Field', "What's new in 2.1.0"));
+  button(h.render(), 'Update to 2.1.0').props.onClick();
+  await settle();
+  assert.deepEqual(h.respond('perform_update', {
+    ok: true, path: '/home/deck/Downloads/FSR4Injector-2.1.0.zip', sha256: 'ab', plugin: 'FSR4 Injector', version: '2.1.0',
+  }).args, ['2.1.0']);
+  await settle();
+  assert.deepEqual(h.deckyCalls.at(-1), [
+    'utilities/install_plugin', 'file:///home/deck/Downloads/FSR4Injector-2.1.0.zip', 'FSR4 Injector', '2.1.0', 'ab', 2,
+  ]);
+  assert.ok(find(h.render(), 'Field', '2.1.0 downloaded'));
+});
+
+test('non-AMD signed FidelityFX DLL warns for Official AMD Lite unless Cyboman is active or Official Lite ran ok', async () => {
+  const h = panel();
+  const games = [
+    { ...game, appid: 4, name: 'Rayman', ffx_by_amd: false, cyboman_eligible: false },
+    { ...game, appid: 2, name: 'Lucky', ffx_by_amd: false, enabled: true, backend: 'native', variant: 'official-lite', verdict: 'ok' },
+    { ...game, appid: 6, name: 'Cybo', ffx_by_amd: false, enabled: true, backend: 'cyboman', variant: '4.1.2l-exact', verdict: 'ok' },
+    game,
+  ];
+  const tree = await open(h, state({ games }));
+  const warned = name => all(dropdownOf(tree, name).props.description)
+    .some(n => n.props?.style?.color && findText(n, "Official AMD Lite probably won't work in this game"));
+  assert.ok(warned('Rayman'), 'yellow warning under the game for Official AMD Lite');
+  assert.ok(!dropdownOf(tree, 'Rayman').props.disabled, 'it can still be turned on');
+  assert.ok(!warned('Lucky'), 'no warning once Official AMD Lite ran ok');
+  assert.ok(!warned('Cybo'), 'no warning when Cyboman is active');
+  assert.ok(!warned('Spider-Man'));
+});
+
+test('watermark: a game Steam does not answer for does not stop the others', async () => {
+  const h = panel();
+  const games = [
+    { ...game, enabled: true, managed_options: true },
+    { ...game, appid: 4, name: 'Other', enabled: true, managed_options: true },
+  ];
+  const tree = await open(h, state({ games }));
+  h.steam.failRead = 1817070;
+  toggleOf(tree, 'Show FSR4 watermark').props.onChange(true);
+  await settle();
+  h.respond('set_setting', ok(state({ settings: { auto_launch_options: true, watermark: true, session_toast: false }, games })));
+  await settle();
+  assert.deepEqual(h.respond('apply_watermark', { ok: true, launch_options: DLO }).args, [4, DLO]);
+  await settle();
+  assert.match(h.toasts.at(-1).body, /Steam did not answer/);
+});
+
+test('UpdateBanner appears on main page for available update and opens About', async () => {
+  const h = panel();
+  await open(h);
+  h.respond('check_for_updates', {
+    ok: true, current_version: '2.0.0', latest_version: '2.1.0', update_available: true,
+    download_available: true, size: 2 * 2 ** 20, url: 'https://github.com/x/FSR4Injector-2.1.0.zip', sha256: 'ab', plugin: 'FSR4 Injector',
+  });
+  await settle();
+  const banner = all(h.render()).find(n => n.type === 'Field' && findText(n.props.label, 'Update available'));
+  assert.ok(banner, 'UpdateBanner shows at top of main page');
+  banner.props.onActivate();
+  assert.ok(button(h.render(), 'Update to 2.1.0'), 'navigated to About with update button');
+  toggleOf(h.render(), 'Hide update banner').props.onChange(true);
+  await settle();
+  button(h.render(), 'FSR4 Injector').props.onClick();
+  await settle();
+  assert.ok(!all(h.render()).some(n => n.type === 'Field' && findText(n.props.label, 'Update available')), 'hidden banner stays hidden');
 });
 
 test('GPU line: verified Steam Deck and unsupported GPU', async () => {

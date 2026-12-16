@@ -15,6 +15,7 @@ export interface Game {
   name: string;
   target_dir: string;
   anticheat: boolean;
+  ffx_by_amd?: boolean; // false: its FidelityFX DLL names another signer, which Official AMD Lite refuses
   enabled: boolean;
   backend?: BackendKind | null;
   variant?: VariantId;

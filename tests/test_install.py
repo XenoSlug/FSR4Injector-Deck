@@ -109,6 +109,38 @@ class Discovery(unittest.TestCase):
         self.assertFalse(games[1817070]["anticheat"])
         self.assertFalse(games[1328670]["anticheat"])
 
+    def test_tells_a_fidelityfx_dll_not_signed_by_amd(self):
+        def pe(signer=None, pe32_plus=True):
+            # MZ header, PE header at 0x80, optional header with the certificate directory at the file's end
+            data = bytearray(0x200)
+            data[:2], data[0x3C:0x40], data[0x80:0x84] = b"MZ", (0x80).to_bytes(4, "little"), b"PE\0\0"
+            opt = 0x80 + 24
+            data[opt:opt + 2] = b"\x0b\x02" if pe32_plus else b"\x0b\x01"
+            if signer:
+                blob = b"\x30\x82 certificates O=" + signer + b" CN=DigiCert Timestamp"
+                cert = opt + (112 if pe32_plus else 96) + 32
+                data[cert:cert + 8] = len(data).to_bytes(4, "little") + len(blob).to_bytes(4, "little")
+                data += blob
+            return bytes(data)
+
+        steam = tempfile.mkdtemp()
+        _library(steam, 1817070, "Spider-Man", "SM", ["Spider-Man.exe"])
+        _write(os.path.join(steam, "steamapps", "common", "SM", "amd_fidelityfx_dx12.dll"),
+               pe(b"Advanced Micro Devices, Inc."))
+        _library(steam, 4084710, "Rayman Legends Retold", "RLR", ["RaymanLegendsRetold_steam.exe"])
+        _write(os.path.join(steam, "steamapps", "common", "RLR", "amd_fidelityfx_dx12.dll"),
+               pe(b"UBISOFT ENTERTAINMENT INC.", pe32_plus=False))
+        # SDK 2: AMD checks the loader and the upscaler, so one foreign signature is enough to fail
+        _library(steam, 7000, "Mixed", "Mixed", ["game.exe"])
+        _write(os.path.join(steam, "steamapps", "common", "Mixed", "amd_fidelityfx_loader_dx12.dll"),
+               pe(b"Advanced Micro Devices, Inc."))
+        _write(os.path.join(steam, "steamapps", "common", "Mixed", "AMD_FidelityFX_Upscaler_DX12.dll"), pe())
+        # not a PE at all (cut short, other tools' stubs): unknown, so no warning
+        _library(steam, 7001, "Broken", "Broken", ["game.exe", "amd_fidelityfx_dx12.dll"])
+
+        games = {g["appid"]: g["ffx_by_amd"] for g in fsr4_games.scan(steam)}
+        self.assertEqual(games, {1817070: True, 4084710: False, 7000: False, 7001: True})
+
     def test_finds_windows_games_added_to_steam(self):
         steam, drive = tempfile.mkdtemp(), tempfile.mkdtemp()
         _library(steam, 1817070, "Spider-Man", "SM", ["Spider-Man.exe", "amd_fidelityfx_dx12.dll"])
@@ -376,6 +408,16 @@ class InstallRollback(unittest.TestCase):
         self.assertEqual(res, {"launch_options": "-novid", "kept": []})
         self.assertEqual(self.files(), ["game.exe"])
 
+    def test_repair_into_moved_folder_records_it_and_cleans_the_old_one(self):
+        opts = I.enable(self.m, self.game, self.shim, self.ffx, "")
+        moved = os.path.join(self.target, "Binaries")
+        os.makedirs(moved)
+        I.enable(self.m, {"appid": 42, "target_dir": moved}, self.shim, self.ffx, opts)
+        self.assertEqual(self.files(), ["Binaries", "game.exe"])
+        self.assertEqual(I.Manifest(self.mpath).entries[42]["target_dir"], moved)
+        I.disable(self.m, 42, opts)
+        self.assertEqual(os.listdir(moved), [])
+
     def test_leftover_token_is_not_recorded_as_original(self):
         opts = I.enable(self.m, self.game, self.shim, self.ffx, f"{I.TOKEN} ~/.dlo/run %command%")
         self.assertEqual(I.disable(self.m, 42, opts)["launch_options"], "~/.dlo/run %command%")
@@ -401,6 +443,7 @@ class InstallRollback(unittest.TestCase):
         I.enable(self.m, self.game, self.shim, self.ffx, I.with_token(""))
         with open(os.path.join(self.target, "amdxc64.dll"), "rb") as f:
             self.assertEqual(f.read(), b"shim v2")
+        self.assertEqual(self.files(), ["amdxc64.dll", "amdxcffx64.dll", "game.exe"])  # no temp link left behind
         self.assertEqual(I.disable(self.m, 42, I.with_token(""))["launch_options"], "")
 
     def test_refresh_shim_after_plugin_update(self):
@@ -513,7 +556,14 @@ class CybomanSwapAndRollback(unittest.TestCase):
         self.assertEqual(opts2, opts)
         with open(self.upscaler, "rb") as f:
             self.assertEqual(f.read(), b"cyboman-4.1.2l-lossy")
+        self.assertEqual(sorted(os.listdir(self.target)), [I.UPSCALER_DLL, I.UPSCALER_BACKUP])  # no temp link left
         self.assertEqual(I.cyboman_verdict(self.m.entries[77])[0], "ok")
+
+        # Repair into same variant leaves no temp link behind
+        opts3 = I.enable_variant(self.m, self.game, "4.1.2l-lossy", launch_options=opts2,
+                                 watermark=True, cyboman_cache_dir=self.cache, cyboman_tag="dll-2026-11-22")
+        self.assertEqual(opts3, opts2)
+        self.assertEqual(sorted(os.listdir(self.target)), [I.UPSCALER_DLL, I.UPSCALER_BACKUP])
 
         # Clean rollback restores original DLL and removes .fsr4deck.orig
         res = I.disable(I.Manifest(self.mpath), 77, opts2)
@@ -521,6 +571,27 @@ class CybomanSwapAndRollback(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.target)), [I.UPSCALER_DLL])
         with open(self.upscaler, "rb") as f:
             self.assertEqual(f.read(), self.orig_bytes)
+
+    def test_cyboman_repair_into_moved_folder_restores_old_and_records_new(self):
+        opts = I.enable_variant(self.m, self.game, "4.1.2l-exact", launch_options="gamemoderun %command%",
+                                watermark=True, cyboman_cache_dir=self.cache, cyboman_tag="dll-2026-11-22")
+        moved = os.path.join(self.target, "Binaries")
+        moved_upscaler = os.path.join(moved, I.UPSCALER_DLL)
+        moved_orig = _make_pe_with_version(4, 1, 1, 2740)
+        _write(moved_upscaler, moved_orig)
+        opts2 = I.enable_variant(self.m, {"appid": 77, "target_dir": moved}, "4.1.2l-exact",
+                                 launch_options=opts, watermark=True,
+                                 cyboman_cache_dir=self.cache, cyboman_tag="dll-2026-11-22")
+        self.assertEqual(opts2, opts)
+        self.assertEqual(sorted(os.listdir(self.target)), ["Binaries", I.UPSCALER_DLL])
+        with open(self.upscaler, "rb") as f:
+            self.assertEqual(f.read(), self.orig_bytes)
+        self.assertEqual(I.Manifest(self.mpath).entries[77]["target_dir"], moved)
+        res = I.disable(I.Manifest(self.mpath), 77, opts2)
+        self.assertEqual(res, {"launch_options": "gamemoderun %command%", "kept": []})
+        self.assertEqual(sorted(os.listdir(moved)), [I.UPSCALER_DLL])
+        with open(moved_upscaler, "rb") as f:
+            self.assertEqual(f.read(), moved_orig)
 
     def test_refuses_to_overwrite_or_delete_unrecognized_dll(self):
         I.enable_variant(self.m, self.game, "4.1.2l-exact",
@@ -713,6 +784,11 @@ class Verdict(unittest.TestCase):
         self.assertEqual(I.verdict({**ok, "dll_loaded": False, "active": None})[0], "failed")
         self.assertIn("not supported", I.verdict({**ok, "family": 0, "active": "FSR3", "gpu": "1002:15bf"})[1])
         self.assertIn("update", I.verdict({**ok, "active": "unknown"})[1])
+        # Rayman Legends Retold: the game's FidelityFX DLL is signed by Ubisoft, so AMD's DLL refuses every request
+        refused = {**ok, "active": None, "provider": "", "kmd_answered": False, "last_hr": "0x80070057"}
+        self.assertEqual(I.verdict(refused), ("failed", "AMD's FSR4 refused this game's FidelityFX DLL because it is "
+                                                        "not signed by AMD, so the game stays on FSR3."))
+        self.assertEqual(I.verdict({**refused, "last_hr": "0x00000000"})[0], "unknown")
 
 
 class SessionVerdict(unittest.TestCase):

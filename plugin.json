@@ -8,8 +8,11 @@
   "version": "2.0.0",
   "publish": {
     "tags": [
-      "utilities",
-      "graphics"
+      "graphics",
+      "fsr4",
+      "upscaling",
+      "fidelityfx",
+      "performance"
     ],
     "description": "Steam Deck (Van Gogh / RDNA 2) FSR 4.1.2 Variant Manager integrating Cyboman RDNA 2 overrides and Official AMD Lite under Proton.",
     "image": "https://raw.githubusercontent.com/XenoSlug/FSR4Injector-Deck/main/FSR4Injector.png"

@@ -6,7 +6,7 @@
 import { useQuickAccessVisible } from "@decky/api";
 import { DropdownItem, Field, Focusable, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
 import { FC, ReactNode, useCallback, useEffect, useState } from "react";
-import { AboutPage, INSTALL_HINT, UpdateController, UpdateSection } from "./about";
+import { AboutPage, INSTALL_HINT, UpdateBanner, UpdateController, UpdateSection } from "./about";
 import {
   applyWatermark, cancelCybomanDownload, cancelDownload, checkCybomanRelease, checkForUpdates, cybomanProgress,
   disableGame, downloadCyboman, downloadDll, downloadProgress, enableGame, Game, getState, performUpdate,
@@ -15,7 +15,7 @@ import {
 import {
   ANTICHEAT_WARNING, copyText, CYBOMAN_ONLINE_WARNING, hasLaunchOptionsPlugin, hasRadvCswave32, isCybomanVariant,
   isLossyVariant, isNonSteam, LOSSY_TRADEOFF_WARNING, MB, offerToLaunchOptionsPlugin, onlineStatus,
-  RADV_CSWAVE32_WARNING, VARIANT_BY_ID, VARIANTS, VERDICT_LABEL,
+  RADV_CSWAVE32_WARNING, SIGNER_WARNING, VARIANT_BY_ID, VARIANTS, VERDICT_LABEL,
 } from "./shared";
 import { errorText } from "./result";
 import { ActionButton, colors, confirmAction, infoRow, notify, PageHeader, SectionLink, statusPlaceholder } from "./ui";
@@ -28,6 +28,7 @@ let lastState: State | null = null;
 // One updater per plugin load: a check or download keeps running while the QAM is closed or the page changes.
 let updates: UpdateController | null = null;
 const updater = () => (updates ??= new UpdateController({ check: checkForUpdates, download: performUpdate }, "fsr4injector"));
+export const watchUpdates = () => updater().watch();
 export const closeUpdates = () => { updates?.dispose(); updates = null; };
 
 const failure = (text?: string): ReactNode => text ? <div style={{ color: colors.error }}>{text}</div> : null;
@@ -283,10 +284,15 @@ export const Content: FC = () => {
     try {
       const next = take(await setSetting("watermark", on), NAME, "watermark").state;
       for (const g of next?.games.filter(g => g.enabled && g.managed_options) ?? []) {
-        const current = await readLaunchOptions(g.appid);
-        const res = take(await applyWatermark(g.appid, current), g.name, g.appid);
-        if (res.ok && res.launch_options !== undefined && res.launch_options !== current) {
-          take(await saveLaunchOptions(g.appid, res.launch_options), g.name, g.appid);
+        try {  // one game Steam does not answer for must not leave the rest with the old setting
+          const current = await readLaunchOptions(g.appid);
+          const res = take(await applyWatermark(g.appid, current), g.name, g.appid);
+          if (res.ok && res.launch_options !== undefined && res.launch_options !== current) {
+            take(await saveLaunchOptions(g.appid, res.launch_options), g.name, g.appid);
+          }
+        } catch (e) {
+          notify(g.name, errorText(e));
+          mark(g.appid, errorText(e));
         }
       }
     } catch (e) {
@@ -405,6 +411,10 @@ export const Content: FC = () => {
                   </div>
                 )}
                 {radvWarn && <div style={{ color: colors.warning, marginTop: "4px" }}>{RADV_CSWAVE32_WARNING}</div>}
+                {g.ffx_by_amd === false && g.backend !== "cyboman" && !(g.enabled && g.verdict === "ok")
+                  && (!g.cyboman_eligible || !canCyboman || canNative) && (
+                  <div style={{ color: colors.warning, marginTop: "4px" }}>{SIGNER_WARNING}</div>
+                )}
                 {isOnline && <div style={{ color: colors.error, marginTop: "4px" }}>{CYBOMAN_ONLINE_WARNING}</div>}
                 {g.anticheat && <div style={{ color: colors.error, marginTop: "4px" }}>{ANTICHEAT_WARNING}</div>}
                 {failure(failed[g.appid])}
@@ -418,6 +428,7 @@ export const Content: FC = () => {
 
   return (
     <>
+      <UpdateBanner controller={updater()} onOpen={() => navigate("about")} />
       <PanelSection title="Cyboman RDNA 2 Overrides">
         {state.error && infoRow("Games cannot be changed", failure(state.error))}
         {gpu?.model && !gpu.verified && infoRow("Beta", "FSR 4 is not tested on this GPU yet. Report problems on GitHub.")}

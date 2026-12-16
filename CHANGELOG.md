@@ -2,6 +2,22 @@
 
 All notable changes to FSR4 Injector, newest first.
 
+## [Unreleased]
+
+### ✨ Added
+- **Games:** Detect non-AMD-signed FidelityFX DLLs before launch and warn when Official AMD Lite will likely be refused.
+- **Updater:** Automatic daily update checks, main-page update banner, Decky update badge, release notes preview, and one-click handoff to Decky's plugin installer.
+
+### 🔧 Changed
+- **Dependencies:** Align frontend dependencies with TypeScript 6, `@decky/ui` 5, `@decky/api` 1.2, and package bundled npm licenses automatically.
+- **Shared:** Sync DeckyKit shared modules (`dk_fs`, `dk_net`, `dk_process`, `dk_rpc`) with stricter child-process environment isolation and TLS error reporting.
+
+### 🐛 Fixed
+- **Games:** Clean up temporary hard-link files when re-applying DLLs, track moved game folders cleanly across Repair for both Cyboman and Official AMD Lite, and avoid running concurrent startup library scans.
+- **Shim:** Cache `UpdateFfxApiProvider` / `UpdateFfxApiProviderEx` lookups once instead of per frame, and rebuild `bin/amdxc64.dll` with Steam Deck GPU fallbacks.
+- **Status:** Report non-AMD-signed FidelityFX `0x80070057` refusals clearly, keep stale sessions started before plugin load unjudged, and prevent Decky 3.3.1 RPC EOF spin/SIGKILL on unload.
+- **Panel:** Ensure toggling the watermark finishes updating remaining games even if Steam fails to answer for one game.
+
 ## [2.0.0] - 2026-11-25
 
 Refactored into a dual-backend Steam Deck (Van Gogh / RDNA 2) FSR 4.1.2 Variant Manager integrating `zgauthier2000/fsr4-shader-performance-overrides` while keeping Official AMD Lite as a baseline option.

@@ -43,6 +43,7 @@ except (OSError, ValueError, KeyError):
     VERSION = "0.0.0"
 
 DEFAULT_SETTINGS = {"auto_launch_options": True, "watermark": False, "session_toast": False}
+dk_rpc.end_listener_at_eof(decky)  # else Decky 3.3.1 may SIGKILL a stop
 _ready = asyncio.Event()
 rpc = dk_rpc.boundary(decky.logger, _ready)
 
@@ -166,6 +167,7 @@ class Plugin:
                 "name": f"App {a}",
                 "target_dir": e["target_dir"],
                 "anticheat": False,
+                "ffx_by_amd": True,
                 "native_eligible": fsr4_install.entry_backend(e) == fsr4_install.BACKEND_NATIVE,
                 "cyboman_eligible": fsr4_install.entry_backend(e) == fsr4_install.BACKEND_CYBOMAN,
                 "optiscaler_detected": False,
@@ -255,6 +257,10 @@ class Plugin:
 
     @rpc
     async def scan_games(self) -> dict:
+        startup = getattr(self, "_scan_task", None)
+        if startup and not startup.done() and startup is not asyncio.current_task():
+            await startup  # a panel opened during the startup scan waits for it instead of walking the library twice
+            return dk_rpc.ok(await self._state())
         self.games = await asyncio.to_thread(fsr4_games.scan, _steam_root(), set(self.manifest.entries))
         self.scanned = True
         return dk_rpc.ok(await self._state())
@@ -490,9 +496,13 @@ class Plugin:
         if fsr4_install.entry_backend(entry) == fsr4_install.BACKEND_CYBOMAN:
             verdict, reason = await asyncio.to_thread(fsr4_install.cyboman_verdict, entry)
             return dk_rpc.ok(managed=True, verdict=verdict, reason=reason)
+        start = self.sessions.pop(appid, None)
+        if start is None:  # started before this backend (Decky restarted): an older status file proves nothing
+            return dk_rpc.ok(managed=True, verdict="unknown",
+                             reason="The game started before FSR4 Injector was loaded; play again to check FSR4.")
         status = await asyncio.to_thread(fsr4_install.read_status, self.manifest, appid)
         verdict, reason = fsr4_install.session_verdict(
-            status, self.sessions.pop(appid, None), launch_options, entry.get("launch_applied") is not None
+            status, start, launch_options, entry.get("launch_applied") is not None
         )
         async with self.lock:
             entry["missed"] = entry.get("missed", 0) + 1 if verdict == "missed" else 0

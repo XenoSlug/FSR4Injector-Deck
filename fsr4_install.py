@@ -393,6 +393,9 @@ def _link_or_copy(src, dst):
         except OSError:
             pass
         raise
+    # POSIX rename between two links to the same file does nothing, so a re-install over our own link keeps tmp
+    if os.path.lexists(tmp):
+        os.remove(tmp)
 
 
 def _write(dst, data):
@@ -416,7 +419,8 @@ def _enable_native(manifest, game, shim_path, ffx_path, launch_options, gpu=None
     want = {SHIM: sha256_file(shim_path), FFX: sha256_file(ffx_path)}
     if gpu:
         want[GPU] = hashlib.sha256(gpu_file_content(gpu)).hexdigest()
-    known = manifest.entries.get(appid, {}).get("files", {})
+    prev = manifest.entries.get(appid)
+    known = prev.get("files", {}) if prev and prev.get("target_dir") == target else {}
 
     for name in want:
         path = os.path.join(target, name)
@@ -426,6 +430,9 @@ def _enable_native(manifest, game, shim_path, ffx_path, launch_options, gpu=None
     original = (original_override if original_override is not None
                 else " ".join(_without_ours(_split_words(launch_options))))
     entry = manifest.entries.get(appid) or {"target_dir": target, "files": {}, "launch_original": original}
+    if entry["target_dir"] != target:  # a game update moved its FidelityFX DLL: leave nothing behind in the old folder
+        _remove_files(entry)
+        entry["target_dir"], entry["files"] = target, {}
     entry["backend"] = BACKEND_NATIVE
     entry["variant"] = VARIANT_OFFICIAL_LITE
     entry["mode"] = MODE_NATIVE
@@ -477,7 +484,7 @@ def _preflight_cyboman(manifest, appid, target, src_dll, force_pe_mismatch):
 
     want_sha = sha256_file(src_dll)
     entry = manifest.entries.get(appid)
-    if entry and entry_backend(entry) == BACKEND_CYBOMAN:
+    if entry and entry_backend(entry) == BACKEND_CYBOMAN and entry.get("target_dir") == target:
         backup = entry.get("backup")
         if not backup or not os.path.isfile(real_backup):
             raise InstallError(f"Original backup {UPSCALER_BACKUP} is missing; cannot safely swap.")
@@ -510,9 +517,17 @@ def _enable_cyboman(manifest, game, variant, src_dll, cyboman_tag, launch_option
     backup_dll = os.path.join(target, UPSCALER_BACKUP)
 
     existing = manifest.entries.get(appid)
-    if existing and entry_backend(existing) == BACKEND_CYBOMAN:
+    if existing and entry_backend(existing) == BACKEND_CYBOMAN and existing.get("target_dir") == target:
         entry = existing
     else:
+        if existing and entry_backend(existing) == BACKEND_CYBOMAN and existing.get("target_dir") != target:
+            _restored, moved_kept = _disable_cyboman(existing, launch_options)
+            if moved_kept:
+                raise InstallError(
+                    f"Could not clean up previous folder ({', '.join(moved_kept)} changed); leaving files alone."
+                )
+            if original_override is None:
+                original_override = existing.get("launch_original", "")
         original = (original_override if original_override is not None
                     else without_cyboman_watermark(launch_options, launch_options, None, force_remove=True))
         orig_sha, pe_version = fresh_info
@@ -728,6 +743,28 @@ def _disable_cyboman(entry, launch_options):
     return restored, kept
 
 
+def _remove_files(entry):
+    """Delete an Official AMD Lite entry's files that are still ours (same SHA) and the shim's status."""
+    kept = []
+    for name, digest in entry["files"].items():
+        path = os.path.join(entry["target_dir"], name)
+        try:
+            if not os.path.exists(path):
+                continue
+            if sha256_file(path) == digest:
+                os.remove(path)
+            else:
+                kept.append(name)
+        except OSError:
+            kept.append(name)
+    for name in (STATUS, STATUS + ".tmp"):  # written by the shim at runtime
+        try:
+            os.remove(os.path.join(entry["target_dir"], name))
+        except OSError:
+            pass
+    return kept
+
+
 def disable(manifest, appid, launch_options):
     """Remove what we installed and restore backups/launch options. Returns {launch_options, kept}."""
     entry = manifest.entries.get(appid)
@@ -737,23 +774,7 @@ def disable(manifest, appid, launch_options):
     if entry_backend(entry) == BACKEND_CYBOMAN:
         restored, kept = _disable_cyboman(entry, launch_options)
     else:
-        kept = []
-        for name, digest in entry["files"].items():
-            path = os.path.join(entry["target_dir"], name)
-            try:
-                if not os.path.exists(path):
-                    continue
-                if sha256_file(path) == digest:
-                    os.remove(path)
-                else:
-                    kept.append(name)
-            except OSError:
-                kept.append(name)
-        for name in (STATUS, STATUS + ".tmp"):  # written by the shim at runtime
-            try:
-                os.remove(os.path.join(entry["target_dir"], name))
-            except OSError:
-                pass
+        kept = _remove_files(entry)
         if entry.get("launch_applied") is not None:
             restored = without_token(launch_options, entry.get("launch_original", ""), entry["launch_applied"])
         else:
@@ -847,6 +868,10 @@ def verdict(status):
         return "failed", "The AMD FSR4 DLL did not load."
     if not status.get("family"):
         return "failed", f"GPU {status.get('gpu', '?')} is not supported by this plugin version."
+    # AMD's DLL answers E_INVALIDARG when the game's FidelityFX DLL is not signed by AMD (e.g. Ubisoft's own build)
+    if status.get("last_hr") == "0x80070057" and not status.get("provider"):
+        return "failed", ("AMD's FSR4 refused this game's FidelityFX DLL because it is not signed by AMD, "
+                          "so the game stays on FSR3.")
     if active == "unknown":
         return "failed", "This AMD DLL version is not recognised; the plugin needs an update."
     if active == "FSR3":
