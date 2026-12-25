@@ -708,9 +708,9 @@ fn enable_then_disable_restores_the_folder_and_the_options() {
             "target_dir",
             "files",
             "launch_original",
+            "mode",
             "backend",
             "variant",
-            "mode",
             "launch_applied",
             "enabled_at"
         ]

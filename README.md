@@ -1,95 +1,125 @@
+<p><img src="FSR4Injector.png" alt="FSR4 Injector: Steam Deck Edition (FSR 4.1.2 Variant Manager)" width="100%"></p>
+
 <div align="center">
 
-<img src="FSR4Injector.png" alt="FSR4 Injector" width="100%">
+[![Release](https://img.shields.io/github/v/release/XenoSlug/FSR4Injector-Deck?label=release&style=flat-square&logoColor=white&logo=github&color=C2410C)](https://github.com/XenoSlug/FSR4Injector-Deck/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/XenoSlug/FSR4Injector-Deck/total?label=downloads&style=flat-square&logoColor=white&color=15803D&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTkgMmg2djhoNWwtOCA4LTgtOGg1ek0zIDIwaDE4djJIM3oiLz48L3N2Zz4%3D)](https://github.com/XenoSlug/FSR4Injector-Deck/releases)
+[![Last commit](https://img.shields.io/github/last-commit/XenoSlug/FSR4Injector-Deck?label=last%20commit&style=flat-square&logoColor=white&logo=git&color=0969DA)](https://github.com/XenoSlug/FSR4Injector-Deck/commits/main)
+[![License](https://img.shields.io/github/license/XenoSlug/FSR4Injector-Deck?label=license&style=flat-square&logoColor=white&logo=opensourceinitiative&color=9A6700)](LICENSE)<br>
+[![Hardware](https://img.shields.io/badge/hardware-Steam_Deck_(LCD_%2B_OLED)-6E40C9?style=flat-square&logoColor=white&logo=steam)](#compatibility)
+[![Requires](https://img.shields.io/badge/requires-Decky_Loader-0E7490?style=flat-square&logoColor=white&logo=steam)](#requirements)
 
-[![Release](https://img.shields.io/github/v/release/XenoSlug/FSR4Injector-Deck?style=for-the-badge&label=release&color=C2410C&labelColor=141417)](https://github.com/XenoSlug/FSR4Injector-Deck/releases/latest)
-[![GPU](https://img.shields.io/badge/GPU-Steam_Deck_(LCD_+_OLED)-0969DA?style=for-the-badge&labelColor=141417)](#requirements)
-[![Requires](https://img.shields.io/badge/requires-Decky_Loader-15803D?style=for-the-badge&labelColor=141417)](https://decky.xyz)
-[![License](https://img.shields.io/badge/license-GPL--3.0+_&_LGPL--2.1-424A53?style=for-the-badge&labelColor=141417)](#license)
+**Steam Deck (Van Gogh / RDNA 2) FSR 4.1.2 Variant Manager for SteamOS Gaming Mode.** Switch per game between **`zgauthier2000/fsr4-shader-performance-overrides`** (Cyboman's optimized RDNA 2 Lite builds) and **AMD's official unmodified FSR 4.1.2 Lite** baseline directly from the Decky Quick Access Menu—with SHA-256 verified backups, clean rollback, and SteamOS RADV guardrails.
 
-**Steam Deck (Van Gogh / RDNA 2) FSR 4.1.2 Variant Manager for SteamOS Gaming Mode.**
-
-Switch per game between **`zgauthier2000/fsr4-shader-performance-overrides`** (Cyboman's optimized RDNA 2 builds) and **AMD's official unmodified FSR 4.1.2 Lite** baseline directly from the Decky Quick Access Menu—with SHA-256 verified backups, clean rollback, and SteamOS RADV guardrails.
-
-[Dual Backends](#dual-backends) · [Steam Deck Expectations](#steam-deck-expectations--800p-timings) · [Requirements](#requirements) · [Installation](#installation) · [Rollback](#clean-rollback) · [Credits & License](#credits--upstream)
+[Features](#features) · [Requirements](#requirements) · [Compatibility](#compatibility) · [Steam Deck timings](#steam-deck-expectations--800p-timings) · [Installation](#installation) · [Quick start](#quick-start) · [Common problems](#common-problems) · [About](#about-this-project)
 
 </div>
 
----
+> [!NOTE]
+> **Using a handheld or GPU other than Steam Deck?** This fork targets **Steam Deck LCD (`0x163F`) and OLED (`0x1435`) only**. For RDNA 3.5 handhelds (such as the Legion Go 2 / Radeon 880M & 890M), use the upstream project instead: **[Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector)**.
 
-## Dual Backends
+## Features
 
-1. **Cyboman RDNA 2 Overrides (Primary for Steam Deck — OptiScaler / FSR 4.1.1):**
-   - Fetches `fsr4.1.2-igpu-cyboman-rdna2-*` from GitHub Releases (`zgauthier2000/fsr4-shader-performance-overrides`), using `.7z` (~9 MB) when `7zz`/`7z`/`bsdtar` is present and automatically falling back to `.zip` (~100 MB) in pure Rust.
-   - Extracts and caches only the two Steam Deck Lite RDNA 2 variants for `amd_fidelityfx_upscaler_dx12.dll` (saving ~50 MB of Deck storage):
-     - **`4.1.2 Lite — Exact` (`4.1.2l-exact`) *(Recommended)*:** FSR 4.1.2 Lite, bit-exact to AMD Lite (~11–16% faster on RDNA 2).
-     - **`4.1.2 Lite — Lossy` (`4.1.2l-lossy`):** FSR 4.1.2 Lite with alternating-frame neural pass (~13–22% faster, ~2.1 ms @ 800p; trades some frame pacing & exposure/speckle accuracy).
-   - *Full desktop FSR 4.1.2 (`exact` / `lossy`) is intentionally omitted on Steam Deck due to Van Gogh's 8-CU / 15W frame-time budget.*
-   - Verifies PE `FileVersion` (`4.1.1.2740` expected), backs up the original DLL to `amd_fidelityfx_upscaler_dx12.dll.fsr4deck.orig` with SHA-256 tracking, and uses same-filesystem hard links to avoid wasting Deck SSD space.
+| Feature | What you can do |
+|---|---|
+| **Cyboman RDNA 2 overrides** | Download `4.1.2l-exact` *(recommended)* and `4.1.2l-lossy` Lite variants from `zgauthier2000/fsr4-shader-performance-overrides` (`.7z` ~9 MB via `7zz`/`7z`/`bsdtar`, automatic pure-Rust `.zip` ~100 MB fallback). Full desktop FSR 4.1.2 (`exact` / `lossy`) is intentionally omitted for Van Gogh's 8-CU budget |
+| **Official AMD Lite baseline** | Optional unmodified `amdxcffx64.dll` (~43 MB from AMD) + LGPL `amdxc64.dll` shim (`WINEDLLOVERRIDES=amdxc64=n,b`) for native DX12 FSR 3.1+ games without OptiScaler |
+| **Variant selector per game** | Switch Steam and non-Steam games between `Off`, `4.1.2 Lite — Exact`, `4.1.2 Lite — Lossy`, and `Official AMD Lite`; switching backends automatically rolls back the previous one first |
+| **PE & backup safety** | Checks PE `FileVersion` (`4.1.1.2740` expected, confirmation modal on mismatch), backs up the original DLL to `.fsr4deck.orig` with SHA-256 verification, and refuses to overwrite externally modified DLLs |
+| **RADV & online guardrails** | Detects `OptiScaler.ini` / proxy DLLs, warns on `RADV_PERFTEST=cswave32` (+~1.1 ms overhead on RADV), warns on non-AMD-signed DLLs for Official AMD Lite, and flags anti-cheat / online multiplayer games |
+| **Session & launch options** | Verifies Official AMD Lite sessions, offers optional in-game active toasts, manages `WINEDLLOVERRIDES` and POSIX-safe `env MLSR-WATERMARK=1` next to your own launch options (including commands before `%command%`), and integrates with [Decky Launch Options](https://github.com/Rayekkk/DeckyLaunchOptions) |
+| **Repair & clean rollback** | **Repair FSR4 in all games** re-checks cached DLLs and repairs found configured games (skipping missing/uninstalled ones and flagging modified Cyboman DLLs); turning a game off restores only files whose SHA-256 still matches |
+| **Native Rust backend & updates** | Runs a static Rust executable (`bin/backend-x86_64`, `DeckyKit-RS v1.0.0`) with automatic daily update checks, Decky's update badge, and a **Stable / Beta** update channel in **About** |
 
-2. **Official AMD Lite (Baseline / Fallback — No OptiScaler Required):**
-   - Retains the unmodified `amdxcffx64.dll` (~43 MB from `drivers.amd.com`) + open-source `amdxc64.dll` shim (`WINEDLLOVERRIDES=amdxc64=n,b`) for native DX12 FSR 3.1+ games.
-   - Switching a game between `Off`, any `Cyboman RDNA 2` variant, and `Official AMD Lite` automatically rolls back the previous backend first.
+Everything lives in one panel in the Quick Access Menu. Games you leave on **Off** are never touched.
+
+**Safety:** every file placed or swapped is recorded with its SHA-256 in `manifest.json` (protected by a `.last-good` copy) and restored/removed only while it still matches. Planned writes are recorded before touching disk, failed turn-ons roll back cleanly, and undeletable files stay recorded for retry on the next start. Uninstalling the plugin does **not** restore games automatically: press **Turn off FSR4 and restore all games** first.
 
 > [!CAUTION]
-> **Single-player / offline games only for Cyboman variants.** Cyboman DLLs are **modified binaries**. Anti-cheat software can treat replaced upscaler DLLs as tampering and ban your account. Anti-cheat and online multiplayer titles are explicitly flagged and excluded from bulk actions.
-
----
-
-## Steam Deck Expectations & 800p Timings
-
-- **Hardware budget:** Steam Deck LCD (`0x163F`, Aerith) & OLED (`0x1435`, Sephiroth) share an 8-CU RDNA 2 Van Gogh APU under a 15W SoC envelope, executing INT8 FSR 4 inference via `v_dot4_i32_i8` (DP4A).
-- **Target frame rates:** Aim for **30 FPS** (Quality/Balanced) or **40–45 FPS** (Balanced/Performance) depending on the game's base GPU load.
-- **800p shader pass timings:**
-  - `4.1.2l-exact` trims FSR 4 Lite pass overhead (~11–16% faster than stock AMD Lite on RDNA 2) with zero visual difference.
-  - `4.1.2l-lossy` lowers the upscaling pass to **~2.1 ms at 800p** (~13–22% faster) by running the neural network every second frame and motion-reprojecting in between. If you notice subtle frame-pacing variance at 30 FPS or minor speckling, switch that game back to `4.1.2l-exact`.
-- **Avoid `RADV_PERFTEST=cswave32`:** On SteamOS RADV, forcing `cswave32` adds **~1.1 ms** overhead to FSR 4 compute passes. The plugin detects `RADV_PERFTEST=cswave32` in game launch options and displays a warning badge.
-- **Watermark verification:** Toggle **Show FSR4 watermark** in Launch options:
-  - Cyboman games receive `env MLSR-WATERMARK=1` (wrapped with `env` because hyphens fail in `/bin/sh`) to show strings like `4.1.2l-lossy-igpu-r2-cyboman`.
-  - Official AMD Lite games receive `FSR_WATERMARK=1`.
-
----
+> **Single-player / offline games only for Cyboman variants.** Cyboman DLLs are **modified binaries**. Anti-cheat software can treat replaced upscaler DLLs as tampering and ban your account. Anti-cheat and online multiplayer titles are flagged and excluded from bulk actions.
 
 ## Requirements
 
 | Requirement | Details |
 |---|---|
-| **Hardware** | Steam Deck LCD (`0x163F`) or Steam Deck OLED (`0x1435`) |
-| **OS / Loader** | SteamOS Gaming Mode with [Decky Loader](https://decky.xyz) |
+| **Hardware** | Steam Deck LCD (`0x163F`, Aerith) or Steam Deck OLED (`0x1435`, Sephiroth) |
+| **OS / Loader** | SteamOS Gaming Mode with [Decky Loader](https://decky.xyz) (newest stable recommended) |
 | **For Cyboman RDNA 2** | Game configured with **OptiScaler** or modular FidelityFX SDK 2.x providing `amd_fidelityfx_upscaler_dx12.dll` (typically `4.1.1.2740`) |
 | **For Official AMD Lite** | DirectX 12 game with native `amd_fidelityfx_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`, or `amd_fidelityfx_loader_dx12.dll` (FSR 3.1+) |
 
----
+## Compatibility
+
+| Hardware | Support |
+|---|---|
+| **Steam Deck LCD** (`0x163F`, Van Gogh) | ✅ Supported (primary target of this edition) |
+| **Steam Deck OLED** (`0x1435`, Van Gogh) | ✅ Supported (primary target of this edition) |
+| **RDNA 3.5 handhelds** (Legion Go 2, Radeon 880M/890M, Strix Point) | ❌ Not supported here — use upstream **[Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector)** ¹ |
+| **RDNA 3 / RDNA 4 / Strix Halo** (RX 7000/9000, Ryzen AI Max) | ❌ Not supported here — see **[Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector)** ¹ |
+| **Hardware without AMD FSR 4** (e.g. Radeon 780M / Ryzen Z1 Extreme) | ❌ Not supported — try [OptiScaler](https://github.com/optiscaler/OptiScaler) instead |
+
+¹ Upstream [Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector) is a separate project maintained by Rayek; it is where non-Steam Deck hardware support lives.
+
+Only DirectX 12 games with FSR 3.1+ (or OptiScaler / FidelityFX SDK 2.x for Cyboman) work. Windows games added to Steam as shortcuts are scanned too; Ubisoft Connect shortcuts from Non Steam Launchers are matched through their Wine prefix registry, while Linux launcher shortcuts (Heroic, Lutris) are skipped.
+
+## Steam Deck expectations & 800p timings
+
+- **Hardware budget:** Steam Deck LCD & OLED share an 8-CU RDNA 2 Van Gogh APU under a 15 W SoC envelope, executing INT8 FSR 4 inference via `v_dot4_i32_i8` (DP4A).
+- **Target frame rates:** Aim for **30 FPS** (Quality/Balanced) or **40–45 FPS** (Balanced/Performance) depending on base GPU load.
+- **800p shader pass timings:**
+  - **`4.1.2l-exact` *(recommended)*:** bit-exact to AMD Lite, ~11–16% faster on RDNA 2 with zero visual difference.
+  - **`4.1.2l-lossy`:** ~13–22% faster (**~2.1 ms @ 800p**) via an alternating-frame neural pass with motion reprojection in between; may show uneven frame pacing at 30 FPS or minor speckling / exposure lag. Switch back to `4.1.2l-exact` if you notice artifacts.
+- **Avoid `RADV_PERFTEST=cswave32`:** On SteamOS RADV, forcing `cswave32` adds **~1.1 ms** overhead to FSR 4 compute passes. The panel flags this with a warning badge.
+- **Watermark verification:** Toggle **Show FSR4 watermark** under **Launch options**:
+  - Cyboman games receive `env MLSR-WATERMARK=1` (wrapped in `env` because hyphenated names fail in `/bin/sh`) to show strings like `4.1.2l-lossy-igpu-r2-cyboman`.
+  - Official AMD Lite games receive `FSR_WATERMARK=1`.
 
 ## Installation
 
-1. Download `FSR4Injector-<version>.zip` from [Releases](https://github.com/XenoSlug/FSR4Injector-Deck/releases).
-2. In Decky Loader: **Settings → General → Developer mode**, then **Developer → Install Plugin from ZIP**.
-3. Open **FSR4 Injector** in the Quick Access Menu, download **Cyboman RDNA 2** (and optionally **Official AMD Lite**), and select a variant per game.
+1. Download `FSR4Injector-<version>.zip` from [Releases](https://github.com/XenoSlug/FSR4Injector-Deck/releases/latest).
+2. In Gaming Mode, open **Quick Access Menu → Decky → Settings → General** and enable **Developer mode**.
+3. Open **Developer → Install Plugin from ZIP** and select the downloaded archive.
 
-*Note: This edition runs a native static Rust backend (`bin/backend-x86_64`, built on `DeckyKit-RS v1.0.0`). Existing v1.x and v2.0.0 installs upgrade in-place cleanly; configured games, backups, and launch options remain tracked.*
+*Existing v1.x and v2.0.0 installs upgrade in-place cleanly; configured games, backups, settings, and launch options carry over.*
 
----
+### Updating and uninstalling
 
-## Clean Rollback
+- **Update:** open **About → Check for updates** and choose **Update to &lt;version&gt;** (choose **Stable** or **Beta** under **Update channel**). Nothing is installed without your confirmation, and your games stay configured.
+- **Uninstall:** press **Turn off FSR4 and restore all games** first, then remove the plugin in **Decky Settings → Plugins**.
 
-- Set a game back to **Off (Original)** (or tap **Turn off FSR4 and restore all games** before uninstalling):
-  - **Cyboman games:** Verifies that the active `amd_fidelityfx_upscaler_dx12.dll` SHA-256 matches the variant we installed, restores `amd_fidelityfx_upscaler_dx12.dll.fsr4deck.orig` atomically, verifies the restored hash, and removes `env MLSR-WATERMARK=1`. Unrecognized or externally modified DLLs are never deleted or overwritten.
-  - **Official AMD Lite games:** Removes our `amdxc64.dll`, `amdxcffx64.dll`, `fsr4injector.gpu`, and `WINEDLLOVERRIDES=amdxc64=n,b` / `FSR_WATERMARK=1` cleanly.
+## Quick start
 
----
+1. Open **FSR4 Injector** in the Quick Access Menu.
+2. Press **Download Cyboman RDNA 2** (for OptiScaler / modular FSR 4.1.1 games) and/or expand **Official AMD Lite** and press **Accept and download** (accepts the [AMD Software EULA](https://www.amd.com/en/legal/eula/amd-software-eula.html)).
+3. Pick a variant in the dropdown under any compatible game.
+4. Launch the game with **AMD FSR** enabled as the upscaler. For Official AMD Lite, quitting the game updates its status to **✓ FSR4 active** (or explains why it did not run).
 
-## Credits & Upstream
+## Common problems
 
-- [Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector) — Upstream Decky plugin architecture, LZMA2 streaming recipe, safety guarantees, and `amdxc64` shim.
+| What you see | What to do |
+|---|---|
+| `RADV cswave32 warning` badge | Remove `cswave32` from `RADV_PERFTEST` in the game's launch options |
+| `PE X ≠ 4.1.1.2740` badge / modal | Game ships a different `amd_fidelityfx_upscaler_dx12.dll` version than expected; confirm **Swap anyway** only if you are sure it is compatible |
+| "Official AMD Lite probably won't work in this game…" | The game's FidelityFX DLL is not signed by AMD, so AMD's official library refuses it. Use a Cyboman variant (with OptiScaler) if available |
+| "FSR not used last session" | Pick **AMD FSR** in the game's graphics settings; if already chosen, try Proton 11 or Proton Experimental |
+| "FSR4 Injector's DLL was not loaded in this session" | Ensure the game runs in DirectX 12 mode. After a game update, press **Repair FSR4 in all games** (and check Decky Launch Options if enabled there) |
+| "was modified outside FSR4 Injector" | A game or OptiScaler update replaced the DLL; the plugin leaves it untouched rather than overwriting unknown files |
+
+Still stuck? [Open an issue](https://github.com/XenoSlug/FSR4Injector-Deck/issues) with the game, what the panel says, Steam Deck model (LCD/OLED), SteamOS, Proton, and plugin versions.
+
+## About this project
+
+This is a **modified Steam Deck Edition** of [Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector) — it is **not made or supported by Rayek**. For the changelog, see [CHANGELOG.md](CHANGELOG.md).
+
+- **Plugin code:** [GPL-3.0-or-later](LICENSE) with [additional terms](ADDITIONAL-TERMS.md) (releases up to v2.0.0 remain BSD 3-Clause).
+- **Driver shim (`bin/amdxc64.dll` & `shim/`):** [LGPL-2.1 or later](shim/COPYING.LIB).
+- **Third-party binaries are never bundled:** Downloaded Cyboman builds are governed by `zgauthier2000/fsr4-shader-performance-overrides`'s **GPL-2.0** license; optional Official AMD Lite downloads are subject to **AMD's Software EULA**.
+- **Artwork:** `FSR4Injector.png` is custom artwork for this fork; upstream artwork is not redistributed here (see [NOTICE](NOTICE)).
+
+### Credits
+
+- [Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector) & [DeckyKit-RS](https://github.com/Rayekkk/DeckyKit-RS) — Upstream plugin architecture, Rust backend framework, LZMA2 streaming recipe, safety design, and `amdxc64` shim.
 - [zgauthier2000/fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) — Cyboman's RDNA 2 / Steam Deck shader performance override builds (`4.1.2l-exact`, `4.1.2l-lossy`).
 - **Etaash Mathamsetty** & [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) — Original `amdxc64` D3D12 extension implementation.
 - [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) & [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader).
 
----
-
-## License
-
-- Plugin code: [GPL-3.0-or-later](LICENSE) with [additional terms](ADDITIONAL-TERMS.md) (releases up to v2.0.0 remain BSD 3-Clause). Modified Steam Deck Edition of [Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector); not made or supported by Rayek.
-- Driver shim (`bin/amdxc64.dll` & `shim/`): [LGPL-2.1 or later](shim/COPYING.LIB).
-- **Third-party binaries are never bundled:** Downloaded Cyboman builds are governed by `zgauthier2000/fsr4-shader-performance-overrides`'s **GPL-2.0** license. Optional Official AMD Lite downloads are subject to **AMD's Software EULA**. Not affiliated with AMD or Valve.
+Not affiliated with AMD or Valve.

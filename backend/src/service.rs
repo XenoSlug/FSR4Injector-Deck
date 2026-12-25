@@ -884,22 +884,13 @@ impl Fsr4 {
         let before = self.manifest.borrow().entries.get(&appid).cloned();
         remove_leftovers(vec![paths::path(&folder)]).await;
         let (target, options, var_owned) = (folder.clone(), current.clone(), variant.clone());
-        let mut manifest = self.manifest.borrow().clone();
-        let (manifest, result) = dk::blocking(move || {
-            let res = install::enable_variant(
-                &mut manifest,
-                appid,
-                &target,
-                &var_owned,
-                &sources,
-                &options,
-                auto,
-                watermark,
-            );
-            Ok((manifest, res))
-        })
-        .await?;
-        *self.manifest.borrow_mut() = manifest;
+        let result = self
+            .change(move |manifest| {
+                Ok(install::enable_variant(
+                    manifest, appid, &target, &var_owned, &sources, &options, auto, watermark,
+                ))
+            })
+            .await?;
 
         match result {
             Ok(options) => {
