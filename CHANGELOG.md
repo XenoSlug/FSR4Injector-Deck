@@ -2,6 +2,14 @@
 
 All notable changes to FSR4 Injector, newest first.
 
+## [2.1.1] - 2026-12-26
+
+Synced upstream FSR4 Injector `2.0.1` (`DeckyKit-RS v1.1.0`).
+
+### 🔧 Changed
+
+- **Memory:** Uses about 25 MB less RAM on Decky Loader 4.0.0 via `DeckyKit-RS v1.1.0`'s native relay (`dk::plugin::relay_if_asked()`).
+
 ## [2.1.0] - 2026-12-25
 
 Migrated to upstream FSR4 Injector 2.0.0's native Rust backend (`DeckyKit-RS v1.0.0`) and `GPL-3.0-or-later` license with additional terms, while retaining and porting every Steam Deck FSR 4.1.2 Variant Manager feature (Cyboman RDNA 2 Lite overrides and Official AMD Lite).

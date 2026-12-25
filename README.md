@@ -29,7 +29,7 @@
 | **RADV & online guardrails** | Detects `OptiScaler.ini` / proxy DLLs, warns on `RADV_PERFTEST=cswave32` (+~1.1 ms overhead on RADV), warns on non-AMD-signed DLLs for Official AMD Lite, and flags anti-cheat / online multiplayer games |
 | **Session & launch options** | Verifies Official AMD Lite sessions, offers optional in-game active toasts, manages `WINEDLLOVERRIDES` and POSIX-safe `env MLSR-WATERMARK=1` next to your own launch options (including commands before `%command%`), and integrates with [Decky Launch Options](https://github.com/Rayekkk/DeckyLaunchOptions) |
 | **Repair & clean rollback** | **Repair FSR4 in all games** re-checks cached DLLs and repairs found configured games (skipping missing/uninstalled ones and flagging modified Cyboman DLLs); turning a game off restores only files whose SHA-256 still matches |
-| **Native Rust backend & updates** | Runs a static Rust executable (`bin/backend-x86_64`, `DeckyKit-RS v1.0.0`) with automatic daily update checks, Decky's update badge, and a **Stable / Beta** update channel in **About** |
+| **Native Rust backend & updates** | Runs a static Rust executable (`bin/backend-x86_64`, `DeckyKit-RS v1.1.0`) with ~25 MB lower RAM usage on Decky Loader 4.0.0, automatic daily update checks, Decky's update badge, and a **Stable / Beta** update channel in **About** |
 
 Everything lives in one panel in the Quick Access Menu. Games you leave on **Off** are never touched.
 
@@ -72,6 +72,15 @@ Only DirectX 12 games with FSR 3.1+ (or OptiScaler / FidelityFX SDK 2.x for Cybo
 - **Watermark verification:** Toggle **Show FSR4 watermark** under **Launch options**:
   - Cyboman games receive `env MLSR-WATERMARK=1` (wrapped in `env` because hyphenated names fail in `/bin/sh`) to show strings like `4.1.2l-lossy-igpu-r2-cyboman`.
   - Official AMD Lite games receive `FSR_WATERMARK=1`.
+
+### Measured on Steam Deck OLED (`1002:1435`)
+
+Horizon Zero Dawn Remastered (`v1.5.89.0`, 1280×800, Very Low preset, Ultra Performance, Exclusive Fullscreen, VSync Off, SteamOS):
+
+| Upscaler | Avg FPS | Max / Min FPS | CPU (Avg / 95% / 99%) | GPU (Avg / 95% / 99%) | Frames |
+|---|---|---|---|---|---|
+| **FSR 3.1.0** | 38 | 83 / 21 | 38 / 29 / 27 | 45 / 36 / 32 | 6800 |
+| **FSR 4.1.2\* (Official AMD Lite `INT8_LITE`)** | 37 | 73 / 11 | 37 / 29 / 24 | 41 / 33 / 28 | 6577 |
 
 ## Installation
 

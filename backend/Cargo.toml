@@ -12,13 +12,13 @@ all = { level = "warn", priority = -1 }
 
 [package]
 name = "backend"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
-deckykit = { git = "https://github.com/Rayekkk/DeckyKit-RS", tag = "v1.0.0", version = "=1.0.0", features = ["update"] }
+deckykit = { git = "https://github.com/Rayekkk/DeckyKit-RS", tag = "v1.1.0", version = "=1.1.0", features = ["update"] }
 # Pure-Rust DEFLATE backend for Cyboman .zip fallback extraction (same crate versions as deckykit's update feature)
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # the order of games and files, as in manifest.json (what serde_json's Map is made of)
@@ -34,7 +34,7 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 
 [dev-dependencies]
 # dk::fs::fault
-deckykit = { git = "https://github.com/Rayekkk/DeckyKit-RS", tag = "v1.0.0", version = "=1.0.0", features = ["testing"] }
+deckykit = { git = "https://github.com/Rayekkk/DeckyKit-RS", tag = "v1.1.0", version = "=1.1.0", features = ["testing"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [lints]
