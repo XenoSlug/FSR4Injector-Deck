@@ -844,13 +844,6 @@ impl Fsr4 {
                 Some(self.state()),
             ));
         }
-        let Some(gpu) = self.gpu.borrow().clone() else {
-            let why = "No Steam Deck GPU was found, or its details could not be read.";
-            return Ok(fail(why, None));
-        };
-        if gpu.model.is_none() {
-            return Ok(fail(gpu_unsupported(&gpu), None));
-        }
         let is_native = variant == install::VARIANT_OFFICIAL_LITE;
         if is_native {
             if !(self.dll_ok.get() && self.paths.shim().is_file()) {
@@ -858,6 +851,13 @@ impl Fsr4 {
             }
         } else if !self.cyboman.borrow().ready {
             return Ok(fail("Download the Cyboman RDNA 2 overrides first.", None));
+        }
+        let Some(gpu) = self.gpu.borrow().clone() else {
+            let why = "No Steam Deck GPU was found, or its details could not be read.";
+            return Ok(fail(why, None));
+        };
+        if gpu.model.is_none() {
+            return Ok(fail(gpu_unsupported(&gpu), None));
         }
         let mut folder = self.still_in(appid);
         if folder.is_none() {
