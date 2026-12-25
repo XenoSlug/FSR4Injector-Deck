@@ -9,6 +9,7 @@ Synced upstream FSR4 Injector `2.0.1` (`DeckyKit-RS v1.1.0`).
 ### 🔧 Changed
 
 - **Memory:** Uses about 25 MB less RAM on Decky Loader 4.0.0 via `DeckyKit-RS v1.1.0`'s native relay (`dk::plugin::relay_if_asked()`).
+- **Panel:** Softened OptiScaler wording across Cyboman hints, PE mismatch prompts, bulk skip messages, and empty-state hints (keeping the `OptiScaler detected` badge), and moved the Cyboman release tag into the status description so tags like `dll-2026-11-22` no longer wrap mid-line.
 
 ## [2.1.0] - 2026-12-25
 
