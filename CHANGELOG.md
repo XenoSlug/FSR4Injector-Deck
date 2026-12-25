@@ -2,7 +2,38 @@
 
 All notable changes to FSR4 Injector, newest first.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-25
+
+Migrated to upstream FSR4 Injector 2.0.0's native Rust backend (`DeckyKit-RS v1.0.0`) and `GPL-3.0-or-later` license with additional terms, while retaining and porting every Steam Deck FSR 4.1.2 Variant Manager feature (Cyboman RDNA 2 Lite overrides and Official AMD Lite).
+
+### ✨ Added
+- **Backend:** Replaced the Python backend with a static native Rust executable (`bin/backend-x86_64`) built on `DeckyKit-RS v1.0.0`, preserving full `manifest.json` compatibility across upstream 1.0–1.4 and Steam Deck v2.0 installs.
+- **Updates:** Added **Update channel** (**Stable** / **Beta**) in About so pre-release builds can be opted into before stable release.
+- **Panel:** Automatically scans for new and removed games in the background when opening the panel (at most once a minute), keeps bulk operation progress and lock state across Quick Access Menu remounts, and shows Steam's display name for uninstalled/missing configured games.
+
+### 🔧 Changed
+- **License:** Changed plugin license from BSD 3-Clause to `GPL-3.0-or-later` with `ADDITIONAL-TERMS.md` (previous versions remain BSD 3-Clause; `amdxc64.dll` stays LGPL-2.1+; Cyboman downloads remain GPL-2.0; AMD downloads remain under AMD's EULA).
+- **Performance:** Cached AMD library SHA-256 by device/inode/size/mtime so toggling games no longer re-hashes 85 MB every time.
+- **Panel:** Uses `DeckyKit-RS` shared `Switch` (reverts visually on failed toggles), `useKeptState`, `UpdateController` (with channels), keeps **Show FSR4 watermark** toggleable whenever a configured found game still has a watermark (even with auto launch options off), skips missing/uninstalled games in **Repair FSR4 in all games** and rescan counts, and hides download prompts on unsupported GPUs.
+- **Messages:** Added Decky Launch Options (`.dlo/run`), Proton 11 / Experimental, and Repair guidance to session verdicts; changed active verdict phrasing to "ran when FSR was last used".
+
+### 🐛 Fixed
+
+**Games & rollback**
+
+- Handles quotation marks in game titles, `appid_<number>` fallback names (e.g., Dead Cells), non-UTF-8 folder paths, dangling symlinks in place of FidelityFX DLLs, Ubisoft `\xXXXX` registry escapes, shared-folder reference counting across games, moved game folders (for both Cyboman and Official AMD Lite), and leftover `.fsr4i-tmp` / `.cyboman-*` temp files on startup.
+- Records planned files before writing, rolls back failed turn-ons safely (removing only newly created files), keeps unreadable/undeletable files recorded as `pending` for retry on restart, and handles full-disk / manifest-save errors cleanly without losing track of files.
+
+**Launch options**
+
+- Shell-accurate parsing for quotes, multiple `WINEDLLOVERRIDES`, commands before `%command%`, user edits made after Repair or watermark changes, and exact restoration of original launch options (plus read-back verification after turn-off).
+
+**Downloads & panel**
+
+- Allows cancelling AMD library unpacking cleanly without reporting a failure, and clears "running" state if the backend stops mid-download.
+- Reports refresh failures explicitly instead of silently showing stale data, leaves game launch options untouched if saving the watermark setting fails, and clears stale error lines when closing an idle panel.
+
+## [2.0.1] - 2026-12-17
 
 ### ✨ Added
 - **Games:** Detect non-AMD-signed FidelityFX DLLs before launch and warn when Official AMD Lite will likely be refused.

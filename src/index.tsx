@@ -1,11 +1,17 @@
-// SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026 Rayekkk
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7: see ADDITIONAL-TERMS.md
+// Copyright (c) 2026 Rayek
+// Steam Deck Edition modifications Copyright (c) 2026 XenoSlug
+
+// rollup's TypeScript plugin drops tsconfig's files outside src/, so the build finds these globals only from here.
+/// <reference path="../node_modules/@rayek/deckykit/frontend/steam.d.ts" />
 
 import { definePlugin } from "@decky/api";
 import { staticClasses } from "@decky/ui";
-import { off, readLaunchOptions, sessionCheck, sessionEnded, sessionStarted, startupNotice } from "./api";
+import { readLaunchOptions, sessionCheck, sessionEnded, sessionStarted, startupNotice } from "./api";
 import { closeUpdates, Content, watchUpdates } from "./panel";
-import { notify } from "./ui";
+import { onAppLifetime } from "@rayek/deckykit/frontend/steamInternals";
+import { notify } from "@rayek/deckykit/frontend/ui";
 
 // A "4" badge for FSR 4.
 const Fsr4Icon = () => (
@@ -19,10 +25,11 @@ const Fsr4Icon = () => (
 
 export default definePlugin(() => {
   watchUpdates();
-  // After a SteamOS update, say once that games are re-checked on their next session.
+  // After a SteamOS update, say once that Official AMD Lite games are re-checked on their next session.
   startupNotice().then(r => { if (r.message) notify("FSR4 Injector", r.message); });
 
-  // Only Official AMD Lite emits a live runtime status notification when FSR 4 starts.
+  // With "Tell me when FSR4 runs" on, a running Official AMD Lite game's status is read every few seconds until
+  // FSR 4 runs in it. Only success is told during the game; failures wait for the verdict at its end.
   const watching = new Map<number, number | undefined>();  // appid → pending check
   const unwatch = (appid: number) => {
     window.clearTimeout(watching.get(appid));
@@ -36,7 +43,10 @@ export default definePlugin(() => {
     notify("FSR4 active", `${res.running} is running.`);
   }, 4000));
 
-  const lifetime = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(async n => {
+  // Never fail silently: when a game we manage exits, tell the user if FSR4 was requested but not active.
+  // Launch options are passed on exit so a session our DLL missed can name the cause (e.g. another tool rewrote them).
+  // A backend that is restarting answers ok: false, and nothing is said.
+  const lifetime = onAppLifetime("FSR4 Injector", async n => {
     if (n?.bRunning) {
       watching.set(n.unAppID, undefined);
       const res = await sessionStarted(n.unAppID);
@@ -45,7 +55,7 @@ export default definePlugin(() => {
       return;
     }
     unwatch(n.unAppID);
-    const options = await readLaunchOptions(n.unAppID).catch(() => "");
+    const options = await readLaunchOptions(n.unAppID).catch(() => null);
     const res = await sessionEnded(n.unAppID, options);
     if (res.managed && res.verdict === "failed") notify("FSR4 not active", res.reason ?? "");
   });
@@ -56,7 +66,7 @@ export default definePlugin(() => {
     content: <Content />,
     icon: <Fsr4Icon />,
     onDismount() {
-      off(lifetime);
+      lifetime();
       [...watching.keys()].forEach(unwatch);
       closeUpdates();
     },

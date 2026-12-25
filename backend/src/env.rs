@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7: see ADDITIONAL-TERMS.md
+// Copyright (c) 2026 Rayek
+
+//! What FSR4 was last confirmed working with, and SteamOS RADV environment guardrails.
+//! A fingerprint comes from the status of a session where FSR4 ran: the SteamOS build, the Proton the
+//! game was launched with (the shim records Steam's STEAM_COMPAT_TOOL_PATHS) and its version file, the shim version.
+//! Also inspects Steam launch options for RADV_PERFTEST=cswave32, which adds ~1.1 ms overhead to FSR 4 on RADV.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::install::Status;
+use crate::manifest::text;
+
+pub const OS_RELEASE: &str = "/etc/os-release";
+
+static RADV_PERFTEST_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^RADV_PERFTEST=(["']?)(.*)(?:["']?)$"#).unwrap());
+
+/// Split launch options respecting quotes, falling back to whitespace split when quotes are unmatched.
+fn split_launch_words(options: &str) -> Vec<&str> {
+    let trimmed = options.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut words = Vec::new();
+    let (mut start, mut quote, mut escaped) = (None, None, false);
+    for (i, c) in trimmed.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match quote {
+            Some('\'') if c == '\'' => quote = None,
+            Some('\'') => {}
+            Some('"') if c == '"' => quote = None,
+            Some('"') => escaped = c == '\\',
+            None if c.is_whitespace() => {
+                if let Some(s) = start.take() {
+                    words.push(&trimmed[s..i]);
+                }
+            }
+            None => {
+                start.get_or_insert(i);
+                match c {
+                    '\\' => escaped = true,
+                    '\'' | '"' => quote = Some(c),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() || escaped {
+        return trimmed.split_whitespace().collect();
+    }
+    if let Some(s) = start {
+        words.push(&trimmed[s..]);
+    }
+    words
+}
+
+/// True when `launch_options` enables `RADV_PERFTEST=cswave32` (alone or in a comma-separated list).
+pub fn has_radv_cswave32(launch_options: &str) -> bool {
+    for word in split_launch_words(launch_options) {
+        let Some(caps) = RADV_PERFTEST_RE.captures(word) else {
+            continue;
+        };
+        let open = caps.get(1).map_or("", |m| m.as_str());
+        let raw_val = caps.get(2).map_or("", |m| m.as_str());
+        let val = if !open.is_empty() {
+            match raw_val.strip_suffix(open) {
+                Some(inner) => inner,
+                None => continue,
+            }
+        } else {
+            raw_val
+        };
+        if val
+            .split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case("cswave32"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// '3.9.5 (20261023.100)', or '' when it cannot be read.
+pub fn steamos_build(path: &Path) -> String {
+    let Ok(data) = std::fs::read(path) else {
+        return String::new();
+    };
+    let data = String::from_utf8_lossy(&data);
+    let mut values = std::collections::HashMap::new();
+    for (key, value) in data.lines().filter_map(|line| line.trim().split_once('=')) {
+        values.insert(key, value.trim_matches('"').to_owned());
+    }
+    let get = |k: &str| values.get(k).cloned().unwrap_or_default();
+    let (version, build) = (get("VERSION_ID"), get("BUILD_ID"));
+    match (version.is_empty(), build.is_empty()) {
+        (false, false) => format!("{version} ({build})"),
+        (false, true) => version,
+        _ => build,
+    }
+}
+
+/// Proton's own version string ('proton-11.0-2e') from its folder, or '' when unknown.
+pub fn proton_version(folder: &str) -> String {
+    if folder.is_empty() {
+        return String::new();
+    }
+    let Ok(data) = std::fs::read(Path::new(folder).join("version")) else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&data);
+    text.split_whitespace().last().unwrap_or("").to_owned()
+}
+
+/// What a session ran with, an unknown part as "".
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Fingerprint {
+    pub steamos: String,
+    pub proton_dir: String,
+    pub proton: String,
+    pub shim: String,
+}
+
+impl Fingerprint {
+    /// The fingerprint of a session where FSR4 ran.
+    pub fn of(status: &Status, os_release: &Path) -> Self {
+        Self {
+            steamos: steamos_build(os_release),
+            proton_dir: status.compat_tool.clone(),
+            proton: proton_version(&status.compat_tool),
+            shim: status.shim.clone(),
+        }
+    }
+
+    /// One saved in the list of games set up, field by field.
+    pub fn read(saved: &Value) -> Option<Self> {
+        let saved = saved.as_object()?;
+        Some(Self {
+            steamos: text(saved.get("steamos")),
+            proton_dir: text(saved.get("proton_dir")),
+            proton: text(saved.get("proton")),
+            shim: text(saved.get("shim")),
+        })
+    }
+
+    /// What differs now, for people to read.
+    pub fn changes(&self, os_release: &Path) -> Vec<String> {
+        [
+            ("SteamOS", &self.steamos, steamos_build(os_release)),
+            ("Proton", &self.proton, proton_version(&self.proton_dir)),
+        ]
+        .into_iter()
+        .filter(|(_, before, now)| !before.is_empty() && !now.is_empty() && *before != now)
+        .map(|(label, before, now)| format!("{label} {before} → {now}"))
+        .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::{collection::vec, prelude::*};
+    use serde_json::json;
+
+    #[test]
+    fn radv_cswave32_is_detected_in_single_quoted_and_lists() {
+        for opts in [
+            "RADV_PERFTEST=cswave32 %command%",
+            r#"RADV_PERFTEST="gpl,cswave32" %command%"#,
+            "RADV_PERFTEST='cswave32,sam' %command%",
+            "env RADV_PERFTEST=sam,CSWAVE32 %command% -dx12",
+        ] {
+            assert!(has_radv_cswave32(opts), "{opts}");
+        }
+        for opts in [
+            "",
+            "%command%",
+            "RADV_PERFTEST=gpl,sam %command%",
+            "MANGOHUD=1 %command%",
+            r#"RADV_PERFTEST="cswave32 %command%"#,
+        ] {
+            assert!(!has_radv_cswave32(opts), "{opts}");
+        }
+    }
+
+    #[test]
+    fn builds_and_versions_are_read_and_compared() {
+        let dir = crate::service::tests::TempDir::new();
+        let release = dir.join("os-release");
+        std::fs::write(
+            &release,
+            "NAME=\"SteamOS\"\r\nVERSION_ID=\"3.9.5\"\n BUILD_ID=20261023.100 \n",
+        )
+        .unwrap();
+        assert_eq!(steamos_build(&release), "3.9.5 (20261023.100)");
+        std::fs::write(&release, "BUILD_ID=\"\"x\"\"\n").unwrap();
+        assert_eq!(steamos_build(&release), "x");
+        assert_eq!(steamos_build(&dir.join("gone")), "");
+        std::fs::write(dir.join("version"), "1760000000 proton-11.0-2e\n").unwrap();
+        let tool = dir.0.to_string_lossy().into_owned();
+        assert_eq!(proton_version(&tool), "proton-11.0-2e");
+        assert_eq!(proton_version(""), "");
+        assert_eq!(proton_version("a\0b"), "");
+        let read = |saved: Value| Fingerprint::read(&saved);
+        let verified =
+            read(json!({"steamos": "3.9.4 (1)", "proton_dir": tool, "proton": "proton-10"}));
+        assert_eq!(
+            verified.unwrap().changes(&release),
+            ["SteamOS 3.9.4 (1) → x", "Proton proton-10 → proton-11.0-2e"]
+        );
+        assert!(read(json!({})).unwrap().changes(&release).is_empty());
+        // a part of a wrong kind costs only that part
+        let damaged =
+            read(json!({"steamos": ["3.9.4"], "proton_dir": tool, "proton": "proton-10"}));
+        let changes = damaged.unwrap().changes(&release);
+        assert_eq!(changes, ["Proton proton-10 → proton-11.0-2e"]);
+        assert_eq!(read(json!("x")), None);
+        let status = Status {
+            compat_tool: tool.clone(),
+            shim: "1.4".into(),
+            ..Status::default()
+        };
+        assert_eq!(
+            json!(Fingerprint::of(&status, &release)),
+            json!({"steamos": "x", "proton_dir": tool, "proton": "proton-11.0-2e", "shim": "1.4"})
+        );
+    }
+
+    /// A line of any bytes.
+    fn junk() -> impl Strategy<Value = Vec<u8>> {
+        vec(
+            any::<u8>().prop_filter("a line end", |b| !b"\r\n".contains(b)),
+            0..40,
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn strange_lines_do_not_hide_the_build_and_a_cut_file_never_panics(
+            (a, b, c) in (junk(), junk(), junk()),
+            (version, build) in ("[0-9.]{1,8}", "[0-9.]{1,12}"),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let dir = crate::service::tests::TempDir::new();
+            let file = dir.join("os-release");
+            let (version_line, build_line) = (format!("VERSION_ID=\"{version}\""), format!("BUILD_ID={build}"));
+            let data = [&a[..], version_line.as_bytes(), &b, build_line.as_bytes(), &c].join(&b'\n');
+            std::fs::write(&file, &data).unwrap();
+            prop_assert_eq!(steamos_build(&file), format!("{version} ({build})"));
+            std::fs::write(&file, &data[..cut.index(data.len())]).unwrap();
+            let _ = steamos_build(&file);
+        }
+
+        #[test]
+        fn proton_s_version_is_the_last_word_after_any_bytes(
+            before in vec(any::<u8>(), 0..40), version in "[a-zA-Z0-9.ż-]{1,16}", end in "[ \r\n]{0,2}",
+        ) {
+            let dir = crate::service::tests::TempDir::new();
+            let tool = dir.0.to_str().unwrap();
+            std::fs::write(dir.join("version"), &before).unwrap();
+            prop_assert!(!proton_version(tool).contains(char::is_whitespace));
+            let data = [&before[..], b" ", version.as_bytes(), end.as_bytes()].concat();
+            std::fs::write(dir.join("version"), data).unwrap();
+            prop_assert_eq!(proton_version(tool), version);
+        }
+    }
+}

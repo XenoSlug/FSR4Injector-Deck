@@ -1,12 +1,14 @@
-// SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026 Rayekkk
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7: see ADDITIONAL-TERMS.md
+// Copyright (c) 2026 Rayek
+// Steam Deck Edition modifications Copyright (c) 2026 XenoSlug
 
 // The Quick Access panel: Cyboman RDNA 2 Overrides, Official AMD Lite baseline, per-game variant selection,
 // launch options, and the About page with updates.
 import { useQuickAccessVisible } from "@decky/api";
-import { DropdownItem, Field, Focusable, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
+import { DropdownItem, Field, Focusable, PanelSection, PanelSectionRow } from "@decky/ui";
 import { FC, ReactNode, useCallback, useEffect, useState } from "react";
-import { AboutPage, INSTALL_HINT, UpdateBanner, UpdateController, UpdateSection } from "./about";
+import { INSTALL_HINT, UpdateBanner, UpdateController, UpdateSection } from "@rayek/deckykit/frontend/about";
 import {
   applyWatermark, cancelCybomanDownload, cancelDownload, checkCybomanRelease, checkForUpdates, cybomanProgress,
   disableGame, downloadCyboman, downloadDll, downloadProgress, enableGame, Game, getState, performUpdate,
@@ -15,22 +17,53 @@ import {
 import {
   ANTICHEAT_WARNING, copyText, CYBOMAN_ONLINE_WARNING, hasLaunchOptionsPlugin, hasRadvCswave32, isCybomanVariant,
   isLossyVariant, isNonSteam, LOSSY_TRADEOFF_WARNING, MB, offerToLaunchOptionsPlugin, onlineStatus,
-  RADV_CSWAVE32_WARNING, SIGNER_WARNING, VARIANT_BY_ID, VARIANTS, VERDICT_LABEL,
+  RADV_CSWAVE32_WARNING, SIGNER_WARNING, steamName, VARIANT_BY_ID, VARIANTS, VERDICT_LABEL,
 } from "./shared";
-import { errorText } from "./result";
-import { ActionButton, colors, confirmAction, infoRow, notify, PageHeader, SectionLink, statusPlaceholder } from "./ui";
+import { errorText } from "@rayek/deckykit/frontend/result";
+import {
+  ActionButton, colors, confirmAction, infoRow, notify, PageHeader, SectionLink, statusPlaceholder, Switch,
+  useKeptState,
+} from "@rayek/deckykit/frontend/ui";
 
 const NAME = "FSR4 Injector";
 
-// The QAM remounts the panel on every open; keep the last state so it renders at once and refreshes underneath.
-let lastState: State | null = null;
+// The QAM remounts the panel on every open, also while a change of many games runs. What the panel shows of the backend
+// and of that change is kept here: a panel opened again renders the last state at once and follows the change.
+interface Shared {
+  state: State | null;
+  busy: number | null;  // the app id of the game being changed, -1 for all of them
+  bulk: { kind: "on" | "off" | "repair"; text: string } | null;
+  failed: Record<string, string>;
+}
+let shared: Shared = { state: null, busy: null, bulk: null, failed: {} };
+let show: ((s: Shared) => void) | null = null;  // the open panel's
+const share = (change: Partial<Shared>) => {
+  shared = { ...shared, ...change };
+  show?.(shared);
+};
+const setState = (state: State) => share({ state });
+const setBusy = (busy: Shared["busy"]) => share({ busy });
+const setBulk = (bulk: Shared["bulk"]) => share({ bulk });
+const mark = (at: string | number, text = "") => share({ failed: { ...shared.failed, [at]: text } });
+
+// Opening the panel scans the library again, so new games show up without a button. Never sooner than this after the
+// last scan ended: a walk of every game folder is disk work, also on an SD card and during a game. The backend scans
+// when the plugin loads, so the time counts from there.
+const SCAN_AGAIN = 60_000;
+let lastScan = performance.now();  // not the clock, which can jump back at boot
+let scan: Promise<StateResult> | null = null;  // running now; a panel opened meanwhile waits for the same one
+const scanLibrary = () => (scan ??= scanGames().finally(() => { scan = null; lastScan = performance.now(); }));
 
 // One updater per plugin load: a check or download keeps running while the QAM is closed or the page changes.
 let updates: UpdateController | null = null;
-const updater = () => (updates ??= new UpdateController({ check: checkForUpdates, download: performUpdate }, "fsr4injector"));
+const updater = () => (updates ??= new UpdateController(
+  { check: checkForUpdates, download: performUpdate, channels: true },
+  "fsr4injector",
+));
 export const watchUpdates = () => updater().watch();
 export const closeUpdates = () => { updates?.dispose(); updates = null; };
 
+// A failed change, under the control it belongs to, until that control's next outcome or the panel closes.
 const failure = (text?: string): ReactNode => text ? <div style={{ color: colors.error }}>{text}</div> : null;
 
 const badgeStyle = (border: string, bg: string, fg: string) => ({
@@ -57,52 +90,66 @@ const cybomanStageText = (stage: string) => {
 
 export const Content: FC = () => {
   const visible = useQuickAccessVisible();
-  const [state, setStateRaw] = useState<State | null>(lastState);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [{ state, busy, bulk, failed }, setShown] = useState(shared);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState("");
-  const [bulk, setBulk] = useState<{ kind: "on" | "off" | "repair"; text: string } | null>(null);
   const [error, setError] = useState("");
-  const [failed, setFailed] = useState<Record<string, string>>({});
   const [liveRadv, setLiveRadv] = useState<Record<number, boolean>>({});
   const [amdExpanded, setAmdExpanded] = useState(false);
   const [cybomanChecking, setCybomanChecking] = useState(false);
   const [cybomanCheckMsg, setCybomanCheckMsg] = useState("");
-  const [page, setPage] = useState<"about" | null>(null);
+  const [page, setPage] = useKeptState<"about" | null>("page", null);
   const [left, setLeft] = useState(false);
 
-  const setState = useCallback((s: State) => { lastState = s; setStateRaw(s); }, []);
-  const mark = useCallback((at: string | number, text = "") => setFailed(f => ({ ...f, [at]: text })), []);
+  useEffect(() => {
+    show = setShown;
+    setShown(shared);  // what changed since this render
+    return () => {
+      if (show !== setShown) return;
+      show = null;
+      // Shown until now, and it may not be true at the next opening. While a change runs its failures stay for that one.
+      if (shared.busy === null) share({ failed: {} });
+    };
+  }, []);
 
+  // An answer's state replaces the panel's; a failed call keeps the last state and says why: a toast titled `title`
+  // and, with `at`, a line under that control. Any state that arrives is current, so it ends a failed refresh's message.
   const take = useCallback(<R extends StateResult>(r: R, title?: string, at?: string | number): R => {
-    if (r.state) setState(r.state);
+    if (r.state) {
+      for (const g of r.state.games) g.name = steamName(g);
+      setState(r.state);
+      setError("");
+    }
     if (!r.ok && title) notify(title, r.error ?? "Failed");
     if (at !== undefined) mark(at, r.ok ? "" : r.error ?? "Failed");
     return r;
-  }, [setState, mark]);
+  }, []);
 
   const refresh = useCallback(async () => {
-    const r = await getState();
-    take(r);
-    setError(r.ok ? "" : r.error ?? "Failed");
+    const r = take(await getState());
+    if (!r.ok) setError(r.error ?? "Failed");
+    return r;
   }, [take]);
 
-  const rescan = useCallback(async (manual: boolean) => {
+  // quiet: nobody asked for this scan and the games found before stay on screen, so a failure is only in the log
+  const rescan = useCallback(async (manual: boolean, quiet = false) => {
     setScanning(true);
     if (manual) setScanResult("");
-    const r = take(await scanGames(), NAME, manual ? "rescan" : undefined);
+    const r = take(await scanLibrary(), quiet ? undefined : NAME, manual ? "rescan" : undefined);
     if (manual && r.state) {
-      setScanResult(`Found ${r.state.games.length} compatible game${r.state.games.length === 1 ? "" : "s"}.`);
+      const found = r.state.games.filter(g => !g.missing).length;
+      setScanResult(`Found ${found} compatible game${found === 1 ? "" : "s"}.`);
     }
     setScanning(false);
   }, [take]);
 
+  // getState is instant and the list it brings is shown while the library is scanned.
   const load = useCallback(async () => {
-    const r = await getState();
-    take(r);
-    if (!r.ok) setError(r.error ?? "Failed");
-    else if (!r.state?.scanned) rescan(false);
-  }, [take, rescan]);
+    const r = await refresh();
+    if (!r.ok) return;
+    if (!r.state?.scanned) rescan(false);
+    else if (scan || performance.now() - lastScan >= SCAN_AGAIN) rescan(false, true);
+  }, [refresh, rescan]);
   useEffect(() => { load(); }, [load]);
 
   // Poll Official AMD Lite download progress
@@ -110,34 +157,44 @@ export const Content: FC = () => {
     if (state?.download.state !== "running") return;
     const t = setInterval(async () => {
       const r = await downloadProgress();
-      if (!r.ok || !r.download || !lastState) return;
-      if (r.download.state === "running") setState({ ...lastState, download: r.download, dll_ready: !!r.dll_ready });
-      else refresh();
+      if (!r.ok || !r.download || !shared.state) return;
+      if (r.download.state === "running") {
+        setState({ ...shared.state, download: r.download, dll_ready: !!r.dll_ready });
+      } else {
+        refresh();
+      }
     }, 500);
     return () => clearInterval(t);
-  }, [state?.download.state, setState, refresh]);
+  }, [state?.download.state, refresh]);
 
   // Poll Cyboman RDNA 2 download progress
   useEffect(() => {
     if (state?.cyboman?.download.state !== "running") return;
     const t = setInterval(async () => {
       const r = await cybomanProgress();
-      if (!r.ok || !r.download || !lastState) return;
+      if (!r.ok || !r.download || !shared.state) return;
       if (r.download.state === "running") {
         setState({
-          ...lastState,
-          cyboman: { ...lastState.cyboman, download: r.download, ready: !!r.cyboman_ready },
+          ...shared.state,
+          cyboman: { ...shared.state.cyboman, download: r.download, ready: !!r.cyboman_ready },
         });
       } else {
         refresh();
       }
     }, 500);
     return () => clearInterval(t);
-  }, [state?.cyboman?.download.state, setState, refresh]);
+  }, [state?.cyboman?.download.state, refresh]);
 
   const startDownload = async () => {
     if (state) setState({ ...state, download: { ...state.download, state: "running", done: 0 } });
-    take(await downloadDll(), "AMD FSR4 download failed");
+    const r = take(await downloadDll(), "AMD FSR4 download failed");
+    // No state in the answer (the backend is gone): end the "running" set above, on whatever state is the last by now.
+    if (!r.state && shared.state?.download.state === "running") {
+      setState({
+        ...shared.state,
+        download: { ...shared.state.download, state: "error", error: r.error ?? "Failed" },
+      });
+    }
   };
 
   const startCybomanDownload = async () => {
@@ -145,10 +202,22 @@ export const Content: FC = () => {
     if (state) {
       setState({
         ...state,
-        cyboman: { ...state.cyboman, download: { ...state.cyboman.download, state: "running", done: 0, stage: "checking" } },
+        cyboman: {
+          ...state.cyboman,
+          download: { ...state.cyboman.download, state: "running", done: 0, stage: "checking", error: "" },
+        },
       });
     }
-    take(await downloadCyboman(), "Cyboman download failed");
+    const r = take(await downloadCyboman(), "Cyboman download failed");
+    if (!r.state && shared.state?.cyboman?.download.state === "running") {
+      setState({
+        ...shared.state,
+        cyboman: {
+          ...shared.state.cyboman,
+          download: { ...shared.state.cyboman.download, state: "error", stage: "", error: r.error ?? "Failed" },
+        },
+      });
+    }
   };
 
   const checkCyboman = async () => {
@@ -162,7 +231,7 @@ export const Content: FC = () => {
           ? `Update available: ${latest}`
           : latest
             ? `Up to date (${latest})`
-            : "Release checked."
+            : "Release checked.",
       );
     }
     setCybomanChecking(false);
@@ -178,7 +247,13 @@ export const Content: FC = () => {
         ? take(await disableGame(game.appid, current), game.name, game.appid)
         : take(await enableGame(game.appid, current, variant, forcePeMismatch), game.name, game.appid);
 
+      // A failed turn-on can still hand back options (a game that was on lost its files): saved, then false.
+      let done = res.ok;
+      if (res.launch_options !== undefined && res.launch_options !== current) {
+        done = take(await saveLaunchOptions(game.appid, res.launch_options), game.name, game.appid).ok && done;
+      }
       if (!res.ok) {
+        mark(game.appid, res.error ?? "Failed");  // the options saved must not clear why the change failed
         if (res.pe_mismatch && !forcePeMismatch) {
           const detected = res.detected_version || "unknown";
           const expected = res.expected_version || "4.1.1.2740";
@@ -193,13 +268,12 @@ export const Content: FC = () => {
         }
         return false;
       }
-      if (res.launch_options !== undefined && res.launch_options !== current) {
-        if (!take(await saveLaunchOptions(game.appid, res.launch_options), game.name, game.appid).ok && variant !== "off") {
-          return false;
-        }
-      }
       if (res.kept?.length) notify(game.name, `Left files you changed in place: ${res.kept.join(", ")}`);
-      return true;
+      if (res.stuck?.length) {
+        notify(game.name, `Could not delete ${res.stuck.join(", ")}; the plugin tries again the next time it starts`);
+        return false;
+      }
+      return done;
     } catch (e) {
       notify(game.name, errorText(e));
       mark(game.appid, errorText(e));
@@ -221,7 +295,7 @@ export const Content: FC = () => {
     const nativeReady = canNativeNow(s);
     const peOk = !g.upscaler_version || g.upscaler_version === s.cyboman.expected_pe_version;
     if (cyboReady && g.cyboman_eligible && peOk) return "4.1.2l-exact";
-    if (nativeReady && g.native_eligible !== false) return "official-lite";
+    if (nativeReady && g.native_eligible !== false && g.ffx_by_amd !== false) return "official-lite";
     return null;
   };
 
@@ -243,7 +317,7 @@ export const Content: FC = () => {
     const games = (n: number) => `${n} game${n === 1 ? "" : "s"}`;
     notify(NAME, (on ? `FSR4 turned on in ${games(ok)}.` : `${games(ok)} restored to how they were.`) +
       (failedGames ? ` ${games(failedGames)} could not be changed; see the messages above.` : "") +
-      (skipped ? ` Skipped as online, anti-cheat, or missing OptiScaler/PE match: ${games(skipped)}.` : ""));
+      (skipped ? ` Skipped as online, anti-cheat, unsigned, or missing OptiScaler/PE match: ${games(skipped)}.` : ""));
   };
 
   const repairAll = async () => {
@@ -251,7 +325,9 @@ export const Content: FC = () => {
     try {
       const next = take(await verifyLibrary(), NAME, "repair").state;
       if (!next) return;
-      const targets = next.games.filter(g => g.enabled);
+      const enabled = next.games.filter(g => g.enabled);
+      const targets = enabled.filter(g => !g.missing);
+      const missing = enabled.length - targets.length;
       const needsNative = targets.some(g => (g.backend ?? "native") === "native");
       const needsCyboman = targets.some(g => g.backend === "cyboman");
       if (needsNative && !next.dll_ready) {
@@ -272,7 +348,8 @@ export const Content: FC = () => {
         const variant: VariantId = g.variant && g.variant !== "off" ? g.variant : "official-lite";
         if (await applyVariant(g, variant)) ok++;
       }
-      notify(NAME, `Repaired ${ok} of ${targets.length} game${targets.length === 1 ? "" : "s"}.`);
+      notify(NAME, `Repaired ${ok} of ${targets.length} game${targets.length === 1 ? "" : "s"}.` +
+        (missing ? ` Skipped as not found: ${missing} game${missing === 1 ? "" : "s"}.` : ""));
     } finally {
       setBulk(null);
       setBusy(null);
@@ -282,8 +359,10 @@ export const Content: FC = () => {
   const setWatermark = async (on: boolean) => {
     setBusy(-1);
     try {
-      const next = take(await setSetting("watermark", on), NAME, "watermark").state;
-      for (const g of next?.games.filter(g => g.enabled && g.managed_options) ?? []) {
+      const saved = take(await setSetting("watermark", on), NAME, "watermark");
+      // A failed save answers with the old setting: nothing to apply to the games.
+      const games = saved.ok ? saved.state?.games ?? [] : [];
+      for (const g of games.filter(g => g.enabled && !g.missing && g.managed_options)) {
         try {  // one game Steam does not answer for must not leave the rest with the old setting
           const current = await readLaunchOptions(g.appid);
           const res = take(await applyWatermark(g.appid, current), g.name, g.appid);
@@ -300,7 +379,7 @@ export const Content: FC = () => {
       mark("watermark", errorText(e));
     }
     setBusy(null);
-    refresh();
+    await refresh();  // only this state says which games still have the watermark
   };
 
   const copy = async (text: string) =>
@@ -313,6 +392,7 @@ export const Content: FC = () => {
 
   if (!state) return <>
     {statusPlaceholder({ title: NAME, label: `${NAME} unavailable`, error, onRetry: () => { setError(""); load(); } })}
+    {/* A plugin that cannot start can still be updated. */}
     {error && <UpdateSection controller={updater()} version={__PLUGIN_VERSION__} />}
   </>;
 
@@ -322,32 +402,48 @@ export const Content: FC = () => {
     navigate(null);
   }}>
     <PageHeader title="About" back={NAME} onBack={() => navigate(null)} focus={visible} />
-    <AboutPage name={NAME} version={state.version} license="BSD-3-Clause" source="github.com/XenoSlug/FSR4Injector-Deck"
-      description="Steam Deck (Van Gogh / RDNA 2) FSR 4.1.2 Variant Manager integrating Cyboman RDNA 2 overrides and Official AMD Lite."
-      notes="Shim (amdxc64.dll) is LGPL-2.1+. Downloaded Cyboman builds are GPL-2.0; Official AMD download is subject to AMD's EULA."
-      updates={updater()} home={state.home} install={`${INSTALL_HINT} Your games stay set up.`} />
+    <PanelSection title={NAME}>
+      {infoRow(
+        `Version ${state.version}`,
+        "Steam Deck (Van Gogh / RDNA 2) FSR 4.1.2 Variant Manager integrating Cyboman RDNA 2 overrides and Official AMD Lite.",
+      )}
+      {infoRow("Author", <>
+        {"XenoSlug · GPL-3.0-or-later · github.com/XenoSlug/FSR4Injector-Deck"}
+        <div>Modified Steam Deck Edition of Rayek&apos;s FSR4 Injector (not made or supported by Rayek).</div>
+        <div>Shim (amdxc64.dll) is LGPL-2.1+. Downloaded Cyboman builds are GPL-2.0; Official AMD download is subject to AMD&apos;s EULA.</div>
+      </>)}
+      {infoRow(
+        "Credits",
+        "Forked from Rayekkk/FSR4Injector & DeckyKit-RS · Cyboman RDNA 2 overrides by zgauthier2000/fsr4-shader-performance-overrides",
+      )}
+    </PanelSection>
+    <UpdateSection controller={updater()} version={state.version} home={state.home}
+      install={`${INSTALL_HINT} Your games stay set up.`} />
   </Focusable>;
 
-  const settings = state.settings ?? { auto_launch_options: true, watermark: false, session_toast: false };
+  const settings = state.settings;
   const dl = state.download;
   const cybo = state.cyboman;
   const cyboDl = cybo.download;
   const gpu = state.gpu;
   const canCyboman = canCybomanNow(state);
   const canNative = canNativeNow(state);
-  const canEnableAny = canCyboman || canNative;
+  const watermark = (settings.auto_launch_options && settings.watermark) ||
+    state.games.some(g => g.enabled && !g.missing && g.watermark);
   const pci = gpu ? `1002:${gpu.device.toString(16).padStart(4, "0")}` : "";
   const showAmdDetails = amdExpanded || dl.state === "running" || dl.state === "error";
+  const hasBulkOnTarget = bulk?.kind === "on" ||
+    state.games.some(g => !g.enabled && !g.anticheat && onlineStatus(g.appid) === "offline" && !!pickBulkVariant(state, g));
 
   const gameOptions = (g: Game) => {
     const opts = [{ data: "off" as VariantId, label: VARIANT_BY_ID.off.label }];
-    const includeCybo = (g.cyboman_eligible && canCyboman) || g.backend === "cyboman" || isCybomanVariant(g.variant);
+    const includeCybo = !g.missing && ((g.cyboman_eligible && canCyboman) || g.backend === "cyboman" || isCybomanVariant(g.variant));
     if (includeCybo) {
       for (const v of VARIANTS) {
         if (v.cyboman) opts.push({ data: v.id, label: v.label });
       }
     }
-    const includeNative = (g.native_eligible !== false && canNative) || g.variant === "official-lite";
+    const includeNative = !g.missing && ((g.native_eligible !== false && canNative) || g.variant === "official-lite");
     if (includeNative) {
       opts.push({ data: "official-lite", label: VARIANT_BY_ID["official-lite"].label });
     }
@@ -363,7 +459,7 @@ export const Content: FC = () => {
         const opts = gameOptions(g);
         const radvWarn = g.radv_cswave32 || !!liveRadv[g.appid];
         const isOnline = !g.anticheat && onlineStatus(g.appid) === "online";
-        const peMismatch = !!g.cyboman_eligible && !!g.upscaler_version
+        const peMismatch = !g.missing && !!g.cyboman_eligible && !!g.upscaler_version
           && g.upscaler_version !== cybo.expected_pe_version && g.backend !== "cyboman";
         return (
           <PanelSectionRow key={g.appid}>
@@ -373,7 +469,7 @@ export const Content: FC = () => {
               menuLabel={`${g.name} — FSR4 Variant`}
               rgOptions={opts}
               selectedOption={selected}
-              disabled={busy !== null || state.error !== "" || !gpu?.model || (!g.enabled && opts.length <= 1)}
+              disabled={busy !== null || state.error !== "" || (!g.enabled && (!gpu?.model || opts.length <= 1))}
               onChange={opt => void selectVariant(g, opt.data as VariantId)}
               description={<>
                 {(g.optiscaler_detected || radvWarn || peMismatch) && (
@@ -393,7 +489,7 @@ export const Content: FC = () => {
                     )}
                   </div>
                 )}
-                {g.enabled && <div>{`${VERDICT_LABEL[g.verdict]}. ${g.reason}`}</div>}
+                {g.missing ? <div>{g.reason}</div> : g.enabled && <div>{`${VERDICT_LABEL[g.verdict]}. ${g.reason}`}</div>}
                 {!g.enabled && !g.cyboman_eligible && canCyboman && (
                   <div style={{ color: colors.muted }}>
                     Requires OptiScaler / {`amd_fidelityfx_upscaler_dx12.dll`} for Cyboman overrides.
@@ -430,6 +526,7 @@ export const Content: FC = () => {
     <>
       <UpdateBanner controller={updater()} onOpen={() => navigate("about")} />
       <PanelSection title="Cyboman RDNA 2 Overrides">
+        {error && infoRow("Could not refresh", <>Showing what was last read.{failure(error)}</>)}
         {state.error && infoRow("Games cannot be changed", failure(state.error))}
         {gpu?.model && !gpu.verified && infoRow("Beta", "FSR 4 is not tested on this GPU yet. Report problems on GitHub.")}
         <PanelSectionRow>
@@ -440,7 +537,7 @@ export const Content: FC = () => {
               description={`PCI ${pci}. Supports Cyboman RDNA 2 & AMD FSR ${state.recipe.fsr} (${gpu.model_name}).`} />
           ) : (
             <Field label="GPU not supported"
-              description="Only Steam Deck (Van Gogh) is supported by this edition." />
+              description={`Only Steam Deck (Van Gogh) is supported by this edition (detected PCI ${pci}).`} />
           )}
         </PanelSectionRow>
 
@@ -484,7 +581,7 @@ export const Content: FC = () => {
               </PanelSectionRow>
             )}
           </>
-        ) : (
+        ) : gpu?.model && (
           <>
             <PanelSectionRow>
               <Field
@@ -512,7 +609,7 @@ export const Content: FC = () => {
           </Field>
         </PanelSectionRow>
         {!state.shim_ready && infoRow("Plugin files incomplete", "bin/amdxc64.dll is missing. Reinstall the plugin.")}
-        {dl.state !== "running" && (
+        {dl.state !== "running" && (gpu?.model || state.dll_ready) && (
           <PanelSectionRow>
             <ActionButton onClick={() => setAmdExpanded(v => !v)}>
               {showAmdDetails ? "Hide Official AMD Lite setup" : "Show Official AMD Lite setup"}
@@ -531,7 +628,7 @@ export const Content: FC = () => {
                 <ActionButton onClick={async () => take(await cancelDownload())}>Cancel</ActionButton>
               </PanelSectionRow>
             </>
-          ) : (
+          ) : gpu?.model ? (
             <>
               <PanelSectionRow>
                 <Field
@@ -544,7 +641,7 @@ export const Content: FC = () => {
                 <ActionButton disabled={busy !== null} onClick={startDownload}>Accept and download</ActionButton>
               </PanelSectionRow>
             </>
-          )
+          ) : null
         )}
       </PanelSection>
 
@@ -560,10 +657,10 @@ export const Content: FC = () => {
             {scanning ? "Scanning…" : "Rescan library"}
           </ActionButton>
         </PanelSectionRow>
-        {canEnableAny && state.games.some(g => !g.enabled && !g.anticheat) && (
+        {hasBulkOnTarget && (
           <PanelSectionRow>
             <ActionButton disabled={busy !== null} onClick={() => applyAll(true)}
-              description="Sets up eligible offline games (4.1.2 Lite — Exact for OptiScaler 4.1.1.2740, else Official AMD Lite). Online and anti-cheat games are skipped.">
+              description="Sets up eligible offline games (4.1.2 Lite — Exact for OptiScaler 4.1.1.2740, else Official AMD Lite). Online, anti-cheat, non-Steam, and unsigned games are skipped.">
               {bulk?.kind === "on" ? `Turning on… ${bulk.text}` : "Turn on FSR4 in offline games"}
             </ActionButton>
           </PanelSectionRow>
@@ -579,13 +676,13 @@ export const Content: FC = () => {
         {state.games.some(g => g.enabled) && (
           <PanelSectionRow>
             <ActionButton disabled={busy !== null} onClick={repairAll}
-              description={<>Re-checks cached DLLs and repairs configured games. Externally modified Cyboman DLLs are flagged, not overwritten.{failure(failed.repair)}</>}>
+              description={<>Re-checks cached DLLs and repairs configured games. Externally modified Cyboman DLLs are flagged, not overwritten. With Add launch option automatically on, also restores launch options.{failure(failed.repair)}</>}>
               {bulk?.kind === "repair" ? `Repairing… ${bulk.text}` : "Repair FSR4 in all games"}
             </ActionButton>
           </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <ToggleField
+          <Switch
             label="Tell me when FSR4 runs"
             description={<>A short notification during the game once Official AMD Lite runs FSR 4.{failure(failed.session_toast)}</>}
             checked={settings.session_toast}
@@ -597,7 +694,7 @@ export const Content: FC = () => {
 
       <PanelSection title="Launch options">
         <PanelSectionRow>
-          <ToggleField
+          <Switch
             label="Add launch option automatically"
             description={<>Manages WINEDLLOVERRIDES / watermarks per game automatically. Off: leave game launch options alone.{failure(failed.auto_launch_options)}</>}
             checked={settings.auto_launch_options}
@@ -606,11 +703,11 @@ export const Content: FC = () => {
           />
         </PanelSectionRow>
         <PanelSectionRow>
-          <ToggleField
+          <Switch
             label="Show FSR4 watermark"
             description={<>Adds env MLSR-WATERMARK=1 (Cyboman) or FSR_WATERMARK=1 (Official AMD Lite) to managed games.{failure(failed.watermark)}</>}
-            checked={settings.auto_launch_options && settings.watermark}
-            disabled={busy !== null || !settings.auto_launch_options}
+            checked={watermark}
+            disabled={busy !== null || (!settings.auto_launch_options && !watermark)}
             onChange={setWatermark}
           />
         </PanelSectionRow>

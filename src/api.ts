@@ -1,11 +1,13 @@
-// SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026 Rayekkk
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7: see ADDITIONAL-TERMS.md
+// Copyright (c) 2026 Rayek
+// Steam Deck Edition modifications Copyright (c) 2026 XenoSlug
 
 // The backend's methods, typed, and Steam's launch options. Every call goes through settle(): it never rejects, a
 // dead backend is { ok: false, error } like any refusal (DeckyKit D2).
 import { callable } from "@decky/api";
-import { UpdateCheck, UpdateDownload } from "./about";
-import { Result, settle } from "./result";
+import { UpdateChannel, UpdateCheck, UpdateDownload } from "@rayek/deckykit/frontend/about";
+import { Result, settle } from "@rayek/deckykit/frontend/result";
 
 export type BackendKind = "cyboman" | "native";
 export type VariantId = "off" | "4.1.2l-exact" | "4.1.2l-lossy" | "official-lite";
@@ -28,9 +30,11 @@ export interface Game {
   verdict: "ok" | "changed" | "unused" | "failed" | "unknown";
   reason: string;
   managed_options?: boolean; // the plugin set this game's launch options
+  watermark?: boolean; // the plugin put a watermark option in them and it is still there
+  missing?: boolean; // on, but the last scan did not find it; its name is "App <appid>"
 }
 
-export interface Gpu {
+interface Gpu {
   device: number;
   family: number;
   rev: number;
@@ -51,7 +55,7 @@ export interface CybomanState {
   update_available: boolean;
   extractor: string;
   repo: string;
-  variants: string[];
+  variants: VariantId[];
   expected_pe_version: string;
   download: CybomanDownload;
 }
@@ -77,6 +81,7 @@ export type StateResult = Result<State>;
 export type ToggleResult = StateResult & {
   launch_options?: string;
   kept?: string[];
+  stuck?: string[];
   pe_mismatch?: boolean;
   detected_version?: string;
   expected_version?: string;
@@ -98,19 +103,22 @@ export const cybomanProgress = rpc<[], Result<never> & { download?: CybomanDownl
 export const cancelCybomanDownload = rpc<[], StateResult>("cancel_cyboman_download");
 export const enableGame = rpc<[number, string, VariantId?, boolean?], ToggleResult>("enable_game");
 export const disableGame = rpc<[number, string], ToggleResult>("disable_game");
-export const launchOptionsSaved = rpc<[number, string], StateResult>("launch_options_saved");
+const launchOptionsSaved = rpc<[number, string], StateResult>("launch_options_saved");
 export const sessionStarted = rpc<[number], Result<never> & { managed?: boolean; watch?: boolean }>("session_started");
 export const sessionCheck = rpc<[number], Result<never> & { running?: string | null }>("session_check");
-export const sessionEnded = rpc<[number, string], Result<never> & { managed?: boolean; verdict?: string; reason?: string }>("session_ended");
+export const sessionEnded = rpc<[number, string | null], Result<never> & { managed?: boolean; verdict?: string; reason?: string }>("session_ended");
 export const startupNotice = rpc<[], Result<never>>("startup_notice");
 export const setSetting = rpc<[string, boolean], StateResult>("set_setting");
 export const verifyLibrary = rpc<[], StateResult>("verify_library");
 export const applyWatermark = rpc<[number, string], Result<never> & { launch_options?: string }>("apply_watermark");
-export const checkForUpdates = rpc<[], UpdateCheck>("check_for_updates");
-export const performUpdate = rpc<[string], UpdateDownload>("perform_update");
+export const checkForUpdates = rpc<[channel?: UpdateChannel], UpdateCheck>("check_for_updates");
+export const performUpdate = rpc<[version: string, channel?: UpdateChannel], UpdateDownload>("perform_update");
 
-export const off = (u: SteamUnregister | undefined) => (typeof u === "function" ? u() : u?.unregister());
+const off = (u: SteamUnregister | undefined) => (typeof u === "function" ? u() : u?.unregister());
 
+// Current launch options straight from Steam. Rejects instead of guessing, so the user's own options are never lost.
+// Right after a write a non-Steam shortcut first reports its old options and the new ones a moment later, so a
+// read-back that expects a value waits up to a second for it, then takes what Steam said last.
 export const readLaunchOptions = (appid: number, expected?: string) =>
   new Promise<string>((resolve, reject) => {
     let done = false, last: string | undefined;
@@ -126,12 +134,21 @@ export const readLaunchOptions = (appid: number, expected?: string) =>
     const reg = SteamClient.Apps.RegisterForAppDetails(appid, details => {
       if (done) return;
       last = details?.strLaunchOptions ?? "";
-      if (expected === undefined || last === expected) finish();
-      else setTimeout(finish, 1000);
+      if (expected === undefined || last.trim() === expected.trim()) finish();
+      else {
+        clearTimeout(timer);
+        setTimeout(finish, 1000);
+      }
     });
   });
 
-export const saveLaunchOptions = async (appid: number, options: string) => {
+// Write launch options, read back what Steam actually kept and tell the backend (so turning off restores exactly).
+export const saveLaunchOptions = async (appid: number, options: string): Promise<StateResult> => {
   SteamClient.Apps.SetAppLaunchOptions(appid, options);
-  return launchOptionsSaved(appid, await readLaunchOptions(appid, options));
+  const kept = await readLaunchOptions(appid, options);
+  const r = await launchOptionsSaved(appid, kept);
+  // The backend compares only while the game is on; after a turn-off it has nothing left to compare with.
+  return r.ok && kept.trim() !== options.trim()
+    ? { ...r, ok: false, error: "Steam did not keep the restored launch options. Check them in the game's properties." }
+    : r;
 };

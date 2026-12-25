@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026 Rayekkk
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7: see ADDITIONAL-TERMS.md
+// Copyright (c) 2026 Rayek
+// Steam Deck Edition modifications Copyright (c) 2026 XenoSlug
 
 // Small helpers of the panel: labels, variants, warnings, online games, Decky Launch Options and the clipboard.
 import { Game, State, VariantId } from "./api";
@@ -15,6 +17,16 @@ export const onlineStatus = (appid: number): "online" | "offline" | "unknown" =>
     return categories.some(c => ONLINE_CATEGORIES.has(c)) ? "online" : "offline";
   } catch {
     return "unknown";
+  }
+};
+
+// The backend has no name for a game it did not find; Steam knows it also when it is not installed.
+export const steamName = (g: Game) => {
+  if (g.name !== `App ${g.appid}`) return g.name;
+  try {
+    return appStore.GetAppOverviewByAppID(g.appid)?.display_name || g.name;
+  } catch {
+    return g.name;
   }
 };
 
