@@ -259,7 +259,7 @@ export const Content: FC = () => {
           const expected = res.expected_version || "4.1.1.2740";
           confirmAction(
             `Unexpected ${game.name} DLL version`,
-            `Found amd_fidelityfx_upscaler_dx12.dll version ${detected}, expected ${expected} (OptiScaler / FSR 4.1.1). ` +
+            `Found amd_fidelityfx_upscaler_dx12.dll version ${detected}, expected ${expected} (FSR 4.1.1). ` +
               "Swapping an incompatible version can crash the game. Swap anyway?",
             "Swap anyway",
             () => { void selectVariant(game, variant, true); },
@@ -317,7 +317,7 @@ export const Content: FC = () => {
     const games = (n: number) => `${n} game${n === 1 ? "" : "s"}`;
     notify(NAME, (on ? `FSR4 turned on in ${games(ok)}.` : `${games(ok)} restored to how they were.`) +
       (failedGames ? ` ${games(failedGames)} could not be changed; see the messages above.` : "") +
-      (skipped ? ` Skipped as online, anti-cheat, unsigned, or missing OptiScaler/PE match: ${games(skipped)}.` : ""));
+      (skipped ? ` Skipped as online, anti-cheat, unsigned, or missing FidelityFX SDK 2.x / PE match: ${games(skipped)}.` : ""));
   };
 
   const repairAll = async () => {
@@ -492,7 +492,7 @@ export const Content: FC = () => {
                 {g.missing ? <div>{g.reason}</div> : g.enabled && <div>{`${VERDICT_LABEL[g.verdict]}. ${g.reason}`}</div>}
                 {!g.enabled && !g.cyboman_eligible && canCyboman && (
                   <div style={{ color: colors.muted }}>
-                    Requires OptiScaler / {`amd_fidelityfx_upscaler_dx12.dll`} for Cyboman overrides.
+                    Cyboman needs {`amd_fidelityfx_upscaler_dx12.dll`} (FidelityFX SDK 2.x).
                   </div>
                 )}
                 {isLossyVariant(selected) && (
@@ -556,8 +556,8 @@ export const Content: FC = () => {
           <>
             <PanelSectionRow>
               <Field
-                label={`Cyboman RDNA 2 (${cybo.tag || "cached"})`}
-                description={`2 Lite variants cached (${cybo.extracted_from === "7z" ? ".7z" : ".zip"})${cybo.update_available ? ` · ${cybo.latest_tag} available` : ""}`}
+                label="Cyboman RDNA 2"
+                description={`${cybo.tag ? `${cybo.tag} · ` : ""}2 Lite variants cached (${cybo.extracted_from === "7z" ? ".7z" : ".zip"})${cybo.update_available ? ` · ${cybo.latest_tag} available` : ""}`}
               >
                 Ready
               </Field>
@@ -646,9 +646,9 @@ export const Content: FC = () => {
       </PanelSection>
 
       {gameList("Steam games", state.games.filter(g => !isNonSteam(g)),
-        "Install a game with OptiScaler or FSR 3.1+, then rescan your library.")}
+        "Install a game with FSR 3.1+, then rescan your library.")}
       {gameList("Non-Steam games", state.games.filter(isNonSteam),
-        "Add a Windows game with OptiScaler or FSR 3.1+ to Steam, then rescan your library.")}
+        "Add a Windows game with FSR 3.1+ to Steam, then rescan your library.")}
 
       <PanelSection title="All games">
         <PanelSectionRow>
@@ -660,7 +660,7 @@ export const Content: FC = () => {
         {hasBulkOnTarget && (
           <PanelSectionRow>
             <ActionButton disabled={busy !== null} onClick={() => applyAll(true)}
-              description="Sets up eligible offline games (4.1.2 Lite — Exact for OptiScaler 4.1.1.2740, else Official AMD Lite). Online, anti-cheat, non-Steam, and unsigned games are skipped.">
+              description="Sets up eligible offline games (4.1.2 Lite — Exact for FSR 4.1.1.2740, else Official AMD Lite). Online, anti-cheat, non-Steam, and unsigned games are skipped.">
               {bulk?.kind === "on" ? `Turning on… ${bulk.text}` : "Turn on FSR4 in offline games"}
             </ActionButton>
           </PanelSectionRow>

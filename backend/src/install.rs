@@ -966,7 +966,7 @@ fn preflight_cyboman(
     }
     if !real_dst.is_file() {
         return Err(Error::refusal(format!(
-            "{UPSCALER_DLL} was not found in the game folder. OptiScaler or FidelityFX SDK 2.x is required \
+            "{UPSCALER_DLL} was not found in the game folder. FidelityFX SDK 2.x ({UPSCALER_DLL}) is required \
              for Cyboman overrides."
         ))
         .into());
@@ -1036,7 +1036,7 @@ fn preflight_cyboman(
             detected.as_str()
         };
         let message = format!(
-            "{UPSCALER_DLL} is version {shown} (expected {} from OptiScaler / FSR 4.1.1). \
+            "{UPSCALER_DLL} is version {shown} (expected {} from FSR 4.1.1). \
              Confirm to swap anyway, or keep the original file.",
             cyboman::EXPECTED_PE_VERSION
         );
