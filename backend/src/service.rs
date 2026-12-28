@@ -359,6 +359,9 @@ impl Fsr4 {
             verdict = "unknown";
             reason = String::new();
         }
+        let managed_options = entry.is_some_and(|e| {
+            e.launch_applied.is_some() || e.launcher_config.as_ref().is_some_and(|c| c.managed)
+        });
         add(
             game,
             json!({
@@ -368,7 +371,7 @@ impl Fsr4 {
                 "release_tag": release_tag,
                 "verdict": verdict,
                 "reason": reason,
-                "managed_options": entry.is_some_and(|e| e.launch_applied.is_some()),
+                "managed_options": managed_options,
                 "watermark": entry.is_some_and(install::our_watermark),
             }),
         )
@@ -391,7 +394,7 @@ impl Fsr4 {
                     .as_ref()
                     .map(|b| b.pe_version.clone())
                     .filter(|s| !s.is_empty());
-                let game = json!({
+                let mut game = json!({
                     "appid": appid,
                     "name": format!("App {appid}"),
                     "target_dir": entry.target_dir,
@@ -403,6 +406,9 @@ impl Fsr4 {
                     "upscaler_version": pe_ver,
                     "radv_cswave32": false,
                 });
+                if let Some(cfg) = &entry.launcher_config {
+                    game["launcher"] = json!(cfg.launcher);
+                }
                 let mut game = self.game_view(*appid, game);
                 if self.scanned.get().is_some() {
                     game["missing"] = json!(true);
@@ -495,6 +501,38 @@ impl Fsr4 {
         (appid, options): (u64, String),
     ) -> Result<Value, Error> {
         let on = self.settings.borrow().watermark;
+        let is_external = self
+            .manifest
+            .borrow()
+            .entries
+            .get(&appid)
+            .is_some_and(|e| e.launcher_config.is_some());
+        if is_external {
+            let res = {
+                let _lock = self.lock.lock().await;
+                install::set_watermark_external(&mut self.manifest.borrow_mut(), appid, on)
+            };
+            let refused = match res {
+                Ok(Some(warning)) => {
+                    info!(
+                        "watermark {} for external game {appid}",
+                        if on { "on" } else { "off" }
+                    );
+                    let mut answer = add(ok(None), json!({"launch_options": options}));
+                    if let Some(w) = warning {
+                        answer = add(answer, json!({"warning": w}));
+                    }
+                    return Ok(answer);
+                }
+                Ok(None) => fail(
+                    "FSR4 Injector does not manage this game's launcher config.",
+                    None,
+                ),
+                Err(e) if e.is_refusal() => fail(e.message(), None),
+                Err(e) => return Err(e),
+            };
+            return Ok(add(refused, json!({"launch_options": options})));
+        }
         let new = {
             let _lock = self.lock.lock().await;
             install::set_watermark(&mut self.manifest.borrow_mut(), appid, &options, on)
@@ -991,26 +1029,43 @@ impl Fsr4 {
             let settings = self.settings.borrow();
             (settings.auto_launch_options, settings.watermark)
         };
+        let launcher_target = self
+            .games
+            .borrow()
+            .iter()
+            .find(|g| g.appid == appid)
+            .and_then(|g| g.launcher_target.clone());
         let before = self.manifest.borrow().entries.get(&appid).cloned();
         remove_leftovers(vec![paths::path(&folder)]).await;
         let (target, options, var_owned) = (folder.clone(), current.clone(), variant.clone());
         let result = self
             .change(move |manifest| {
-                Ok(install::enable_variant(
-                    manifest, appid, &target, &var_owned, &sources, &options, auto, watermark,
+                Ok(install::enable_variant_with_launcher(
+                    manifest,
+                    appid,
+                    &target,
+                    &var_owned,
+                    &sources,
+                    &options,
+                    auto,
+                    watermark,
+                    launcher_target.as_ref(),
                 ))
             })
             .await?;
 
         match result {
-            Ok(options) => {
+            Ok((options, warning)) => {
                 let folder = paths::shown(&folder);
                 info!(
                     "enabled FSR4 ({variant}) for {appid} in {}",
                     self.tilde(&folder)
                 );
-                let answer = ok(Some(self.state()));
-                Ok(add(answer, json!({"launch_options": options})))
+                let mut answer = add(ok(Some(self.state())), json!({"launch_options": options}));
+                if let Some(w) = warning {
+                    answer = add(answer, json!({"warning": w}));
+                }
+                Ok(answer)
             }
             Err(EnableError::PeMismatch {
                 detected,
@@ -1181,9 +1236,13 @@ impl Fsr4 {
             );
         };
         let status = install::read_status(&entry);
-        let managed = entry.launch_applied.is_some();
-        let (mut verdict, mut reason) =
-            install::session_verdict(status.as_ref(), start, launch_options.as_deref(), managed);
+        let (mut verdict, mut reason) = match &entry.launcher_config {
+            Some(cfg) => install::external_session_verdict(status.as_ref(), start, cfg),
+            None => {
+                let managed = entry.launch_applied.is_some();
+                install::session_verdict(status.as_ref(), start, launch_options.as_deref(), managed)
+            }
+        };
         {
             let _lock = self.lock.lock().await;
             let mut manifest = self.manifest.borrow_mut();

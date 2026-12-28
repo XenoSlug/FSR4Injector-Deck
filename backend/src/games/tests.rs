@@ -811,3 +811,88 @@ fn detects_optiscaler_upscaler_preference_and_radv_cswave32() {
 fn a_file_with_every_kind_of_line_end_has_all_its_lines() {
     assert_eq!(lines(b"a\r\nb\rc\n\xff"), ["a", "b", "c", "\0\u{f7ff}"]);
 }
+
+fn push_vdf_str(out: &mut Vec<u8>, key: &str, val: &str) {
+    out.push(0x01);
+    out.extend_from_slice(key.as_bytes());
+    out.push(0);
+    out.extend_from_slice(val.as_bytes());
+    out.push(0);
+}
+
+fn push_vdf_u32(out: &mut Vec<u8>, key: &str, val: u32) {
+    out.push(0x02);
+    out.extend_from_slice(key.as_bytes());
+    out.push(0);
+    out.extend_from_slice(&val.to_le_bytes());
+}
+
+fn build_shortcuts_vdf(entries: &[(u32, &str, &str, &str)]) -> Vec<u8> {
+    let mut buf = vec![0x00];
+    buf.extend_from_slice(b"shortcuts\0");
+    for (idx, (appid, name, exe, opts)) in entries.iter().enumerate() {
+        buf.push(0x00);
+        buf.extend_from_slice(idx.to_string().as_bytes());
+        buf.push(0);
+        push_vdf_u32(&mut buf, "appid", *appid);
+        push_vdf_str(&mut buf, "AppName", name);
+        push_vdf_str(&mut buf, "Exe", exe);
+        push_vdf_str(&mut buf, "LaunchOptions", opts);
+        buf.push(0x08);
+    }
+    buf.push(0x08);
+    buf.push(0x08);
+    buf
+}
+
+#[test]
+fn scans_heroic_shortcuts_skips_lutris_and_detects_radv() {
+    let dir = TempDir::new();
+    let home = dir.join("home");
+    let steam = home.join(".local/share/Steam");
+    let heroic_root = home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic");
+    let heroic_game = home.join("Games/Heroic/AlanWake");
+    write(&heroic_game.join("amd_fidelityfx_dx12.dll"), b"x");
+    write(
+        &heroic_root.join("gog_store/installed.json"),
+        serde_json::to_string(&json!({
+            "installed": [{ "appName": "AW2", "install_path": heroic_game, "platform": "windows" }]
+        }))
+        .unwrap()
+        .as_bytes(),
+    );
+    write(
+        &heroic_root.join("config.json"),
+        serde_json::to_string(&json!({
+            "defaultSettings": {
+                "enviromentOptions": [{ "key": "RADV_PERFTEST", "value": "cswave32" }]
+            }
+        }))
+        .unwrap()
+        .as_bytes(),
+    );
+
+    let vdf = build_shortcuts_vdf(&[
+        (
+            2_500_000_001,
+            "Heroic AW2",
+            "\"/usr/bin/flatpak\"",
+            "run com.heroicgameslauncher.hgl --no-gui \"heroic://launch?runner=gog&appName=AW2\"",
+        ),
+        (
+            2_500_000_002,
+            "Lutris E33",
+            "\"/var/lib/flatpak/exports/bin/net.lutris.Lutris\"",
+            "lutris:rungameid/1",
+        ),
+    ]);
+    write(&steam.join("userdata/1234/config/shortcuts.vdf"), &vdf);
+
+    let games = scan_with_env(&steam, &HashSet::new(), Some(&home), None);
+    let h = games.iter().find(|g| g.appid == 2_500_000_001).unwrap();
+    assert_eq!(h.launcher.as_deref(), Some("heroic"));
+    assert!(h.radv_cswave32);
+    assert!(h.launcher_target.is_some());
+
+    assert!(!games.iter().any(|g| g.appid == 2_500_000_002));
+}

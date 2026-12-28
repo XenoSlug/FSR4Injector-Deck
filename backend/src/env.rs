@@ -65,6 +65,23 @@ fn split_launch_words(options: &str) -> Vec<&str> {
     words
 }
 
+/// True when a `RADV_PERFTEST` value enables `cswave32` (alone or in a comma-separated list).
+pub fn has_radv_cswave32_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    let inner = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
+        .unwrap_or(trimmed);
+    inner
+        .split(',')
+        .any(|part| part.trim().eq_ignore_ascii_case("cswave32"))
+}
+
 /// True when `launch_options` enables `RADV_PERFTEST=cswave32` (alone or in a comma-separated list).
 pub fn has_radv_cswave32(launch_options: &str) -> bool {
     for word in split_launch_words(launch_options) {
@@ -81,10 +98,7 @@ pub fn has_radv_cswave32(launch_options: &str) -> bool {
         } else {
             raw_val
         };
-        if val
-            .split(',')
-            .any(|part| part.trim().eq_ignore_ascii_case("cswave32"))
-        {
+        if has_radv_cswave32_value(val) {
             return true;
         }
     }

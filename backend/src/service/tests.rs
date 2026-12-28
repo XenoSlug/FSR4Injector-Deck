@@ -214,6 +214,8 @@ fn enabling_needs_the_dll_a_game_and_a_gpu_model() {
         optiscaler_detected: false,
         upscaler_version: None,
         radv_cswave32: false,
+        launcher: None,
+        launcher_target: None,
     });
     let refused = plugin
         .call("enable_game", vec![json!(70), json!("")])
@@ -298,6 +300,8 @@ fn a_game_that_moved_and_fails_to_turn_on_gets_its_options_back() {
         optiscaler_detected: false,
         upscaler_version: None,
         radv_cswave32: false,
+        launcher: None,
+        launcher_target: None,
     };
     fsr4.games.borrow_mut().push(game(&old));
     let on = plugin
@@ -625,6 +629,8 @@ fn with_game(dir: &TempDir) -> (Rc<Fsr4>, Plugin) {
         optiscaler_detected: false,
         upscaler_version: None,
         radv_cswave32: false,
+        launcher: None,
+        launcher_target: None,
     });
     (fsr4, plugin)
 }
@@ -1415,6 +1421,110 @@ fn a_startup_scan_that_panics_does_not_keep_the_panel_waiting() {
 }
 
 #[test]
+fn heroic_enable_watermark_session_and_rollback() {
+    let dir = TempDir::new();
+    let (fsr4, plugin) = with_game(&dir);
+    let heroic_root = dir.join("home/.var/app/com.heroicgameslauncher.hgl/config/heroic");
+    let heroic_cfg = heroic_root.join("GamesConfig/AW2.json");
+    let heroic_game = dir.join("home/heroic_aw2");
+    std::fs::create_dir_all(&heroic_root).unwrap();
+    std::fs::create_dir_all(&heroic_game).unwrap();
+    std::fs::write(heroic_game.join(GAME_DLL), b"x").unwrap();
+    std::fs::write(
+        heroic_root.join("config.json"),
+        serde_json::to_vec(&json!({
+            "defaultSettings": {
+                "wineVersion": { "name": "GE-Proton" },
+                "enviromentOptions": [{ "key": "MANGOHUD", "value": "1" }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    *fsr4.games.borrow_mut() = vec![games::Game {
+        appid: 2_500_000_001,
+        name: "Heroic AW2".into(),
+        install_dir: heroic_game.to_str().unwrap().into(),
+        target_dir: heroic_game.to_str().unwrap().into(),
+        ffx_dll: GAME_DLL.into(),
+        anticheat: false,
+        ffx_by_amd: true,
+        native_eligible: true,
+        cyboman_eligible: false,
+        optiscaler_detected: false,
+        upscaler_version: None,
+        radv_cswave32: false,
+        launcher: Some("heroic".into()),
+        launcher_target: Some(crate::launcher::LauncherTarget::Heroic {
+            config_root: heroic_root,
+            app_name: "AW2".into(),
+            config_path: heroic_cfg.clone(),
+        }),
+    }];
+
+    let on_h = plugin
+        .call("enable_game", vec![json!(2_500_000_001u64), json!("")])
+        .unwrap();
+    assert_eq!(on_h["ok"], true, "{on_h}");
+    assert_eq!(on_h["launch_options"], "");
+    let h_json: Value = serde_json::from_slice(&std::fs::read(&heroic_cfg).unwrap()).unwrap();
+    assert_eq!(h_json["AW2"]["wineVersion"]["name"], "GE-Proton");
+    assert!(
+        h_json["AW2"]["enviromentOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "WINEDLLOVERRIDES" && e["value"] == "amdxc64=n,b")
+    );
+
+    // Toggle watermark on without touching Steam launch options.
+    plugin
+        .call("set_setting", vec![json!("watermark"), json!(true)])
+        .unwrap();
+    assert_eq!(
+        plugin
+            .call("apply_watermark", vec![json!(2_500_000_001u64), json!("")])
+            .unwrap()["ok"],
+        true
+    );
+    let h_json: Value = serde_json::from_slice(&std::fs::read(&heroic_cfg).unwrap()).unwrap();
+    assert!(
+        h_json["AW2"]["enviromentOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "FSR_WATERMARK" && e["value"] == "1")
+    );
+
+    // Session ended without status after user removed override reports launcher-specific error.
+    std::fs::write(
+        &heroic_cfg,
+        serde_json::to_vec(
+            &json!({ "AW2": { "enviromentOptions": [] }, "version": "v0", "explicit": true }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    plugin
+        .call("session_started", vec![json!(2_500_000_001u64)])
+        .unwrap();
+    let ended = plugin
+        .call("session_ended", vec![json!(2_500_000_001u64), json!("")])
+        .unwrap();
+    assert_eq!(ended["verdict"], "failed");
+    assert!(ended["reason"].as_str().unwrap().contains("Heroic"));
+
+    // Disable cleanly rolls back both DLLs and launcher config.
+    assert_eq!(
+        plugin
+            .call("disable_game", vec![json!(2_500_000_001u64), json!("")])
+            .unwrap()["ok"],
+        true
+    );
+}
+
+#[test]
 fn an_update_that_is_refused_can_be_asked_for_again() {
     let dir = TempDir::new();
     let (_, plugin) = started(&dir);
@@ -1492,6 +1602,8 @@ fn remove_backend_cache_is_isolated_and_preserves_shim_and_other_backend() {
         optiscaler_detected: true,
         upscaler_version: None,
         radv_cswave32: false,
+        launcher: None,
+        launcher_target: None,
     });
 
     // Enable Official AMD Lite on 70 and Cyboman on 71.
@@ -1591,6 +1703,8 @@ fn remove_backend_cache_keeps_externally_modified_and_missing_game_guards() {
         optiscaler_detected: true,
         upscaler_version: None,
         radv_cswave32: false,
+        launcher: None,
+        launcher_target: None,
     });
     assert_eq!(
         plugin
@@ -1652,4 +1766,111 @@ fn remove_backend_cache_keeps_externally_modified_and_missing_game_guards() {
         "missing game must keep pending retry record"
     );
     assert!(!fsr4.paths.ffx().exists());
+}
+
+#[test]
+fn remove_backend_cache_rolls_back_heroic_and_keeps_other_backend() {
+    let dir = TempDir::new();
+    let (fsr4, plugin) = with_game(&dir);
+    let cybo_dir = fsr4.paths.cyboman_dir();
+    seed_cyboman_cache(&cybo_dir);
+    *fsr4.cyboman.borrow_mut() = cyboman::status(&cybo_dir);
+
+    let heroic_root = dir.join("home/.var/app/com.heroicgameslauncher.hgl/config/heroic");
+    let heroic_cfg = heroic_root.join("GamesConfig/AW2.json");
+    let heroic_game = dir.join("home/heroic_aw2");
+    std::fs::create_dir_all(&heroic_root).unwrap();
+    std::fs::create_dir_all(&heroic_game).unwrap();
+    std::fs::write(heroic_game.join(GAME_DLL), b"x").unwrap();
+    std::fs::write(
+        heroic_root.join("config.json"),
+        serde_json::to_vec(&json!({
+            "defaultSettings": {
+                "enviromentOptions": [{ "key": "MANGOHUD", "value": "1" }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let cybo_game = dir.join("home/cybo_keep");
+    std::fs::create_dir_all(&cybo_game).unwrap();
+    std::fs::write(cybo_game.join(install::UPSCALER_DLL), b"orig").unwrap();
+
+    fsr4.games.borrow_mut().push(games::Game {
+        appid: 2_500_000_001,
+        name: "Heroic AW2".into(),
+        install_dir: heroic_game.to_str().unwrap().into(),
+        target_dir: heroic_game.to_str().unwrap().into(),
+        ffx_dll: GAME_DLL.into(),
+        anticheat: false,
+        ffx_by_amd: true,
+        native_eligible: true,
+        cyboman_eligible: false,
+        optiscaler_detected: false,
+        upscaler_version: None,
+        radv_cswave32: false,
+        launcher: Some("heroic".into()),
+        launcher_target: Some(crate::launcher::LauncherTarget::Heroic {
+            config_root: heroic_root,
+            app_name: "AW2".into(),
+            config_path: heroic_cfg.clone(),
+        }),
+    });
+    fsr4.games.borrow_mut().push(games::Game {
+        appid: 75,
+        name: "CyboKeep".into(),
+        install_dir: cybo_game.to_str().unwrap().into(),
+        target_dir: cybo_game.to_str().unwrap().into(),
+        ffx_dll: install::UPSCALER_DLL.into(),
+        anticheat: false,
+        ffx_by_amd: true,
+        native_eligible: true,
+        cyboman_eligible: true,
+        optiscaler_detected: true,
+        upscaler_version: None,
+        radv_cswave32: false,
+        launcher: None,
+        launcher_target: None,
+    });
+
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![
+                    json!(2_500_000_001u64),
+                    json!(""),
+                    json!("official-lite"),
+                    json!(false)
+                ]
+            )
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![json!(75), json!(""), json!("4.1.2l-exact"), json!(true)]
+            )
+            .unwrap()["ok"],
+        true
+    );
+
+    // Removing Official AMD Lite rolls back Heroic game's GamesConfig/AW2.json and leaves CyboKeep + Cyboman cache intact.
+    let rem = plugin
+        .call("remove_backend_cache", vec![json!("native")])
+        .unwrap();
+    assert_eq!(rem["ok"], true, "{rem}");
+    assert_eq!(rem["affected"], json!([2_500_000_001u64]));
+    let h_after: Value = serde_json::from_slice(&std::fs::read(&heroic_cfg).unwrap()).unwrap();
+    let envs = h_after["AW2"]["enviromentOptions"].as_array().unwrap();
+    assert!(envs.iter().any(|e| e["key"] == "MANGOHUD"));
+    assert!(!envs.iter().any(|e| e["key"] == "WINEDLLOVERRIDES"));
+    assert!(!fsr4.paths.ffx().exists());
+    assert!(fsr4.paths.shim().is_file());
+    assert!(fsr4.manifest.borrow().entries.contains_key(&75));
+    assert!(!fsr4.manifest.borrow().entries.contains_key(&2_500_000_001));
+    assert!(cybo_dir.join("meta.json").is_file());
 }

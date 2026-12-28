@@ -240,9 +240,12 @@ export const Content: FC = () => {
 
   const applyVariant = async (game: Game, variant: VariantId, forcePeMismatch = false): Promise<boolean> => {
     try {
-      const current = await readLaunchOptions(game.appid);
-      if (hasRadvCswave32(current)) setLiveRadv(m => ({ ...m, [game.appid]: true }));
-      else if (liveRadv[game.appid]) setLiveRadv(m => ({ ...m, [game.appid]: false }));
+      const isExternal = game.launcher === "heroic";
+      const current = isExternal ? "" : await readLaunchOptions(game.appid);
+      if (!isExternal) {
+        if (hasRadvCswave32(current)) setLiveRadv(m => ({ ...m, [game.appid]: true }));
+        else if (liveRadv[game.appid]) setLiveRadv(m => ({ ...m, [game.appid]: false }));
+      }
 
       const res = variant === "off"
         ? take(await disableGame(game.appid, current), game.name, game.appid)
@@ -250,9 +253,10 @@ export const Content: FC = () => {
 
       // A failed turn-on can still hand back options (a game that was on lost its files): saved, then false.
       let done = res.ok;
-      if (res.launch_options !== undefined && res.launch_options !== current) {
+      if (!isExternal && res.launch_options !== undefined && res.launch_options !== current) {
         done = take(await saveLaunchOptions(game.appid, res.launch_options), game.name, game.appid).ok && done;
       }
+      if (res.warning) notify(game.name, res.warning);
       if (!res.ok) {
         mark(game.appid, res.error ?? "Failed");  // the options saved must not clear why the change failed
         if (res.pe_mismatch && !forcePeMismatch) {
@@ -413,9 +417,11 @@ export const Content: FC = () => {
       const games = saved.ok ? saved.state?.games ?? [] : [];
       for (const g of games.filter(g => g.enabled && !g.missing && g.managed_options)) {
         try {  // one game Steam does not answer for must not leave the rest with the old setting
-          const current = await readLaunchOptions(g.appid);
+          const isExternal = g.launcher === "heroic";
+          const current = isExternal ? "" : await readLaunchOptions(g.appid);
           const res = take(await applyWatermark(g.appid, current), g.name, g.appid);
-          if (res.ok && res.launch_options !== undefined && res.launch_options !== current) {
+          if (res.warning) notify(g.name, res.warning);
+          if (!isExternal && res.ok && res.launch_options !== undefined && res.launch_options !== current) {
             take(await saveLaunchOptions(g.appid, res.launch_options), g.name, g.appid);
           }
         } catch (e) {
@@ -521,8 +527,13 @@ export const Content: FC = () => {
               disabled={busy !== null || state.error !== "" || (!g.enabled && (!gpu?.model || opts.length <= 1))}
               onChange={opt => void selectVariant(g, opt.data as VariantId)}
               description={<>
-                {(g.optiscaler_detected || radvWarn || peMismatch) && (
+                {(g.launcher || g.optiscaler_detected || radvWarn || peMismatch) && (
                   <div>
+                    {g.launcher === "heroic" && (
+                      <span style={badgeStyle(colors.accent, colors.surface, colors.accent)}>
+                        Heroic
+                      </span>
+                    )}
                     {g.optiscaler_detected && (
                       <span style={badgeStyle(colors.accent, colors.surface, colors.accent)}>OptiScaler detected</span>
                     )}
@@ -536,6 +547,11 @@ export const Content: FC = () => {
                         RADV cswave32 warning
                       </span>
                     )}
+                  </div>
+                )}
+                {g.launcher === "heroic" && (
+                  <div style={{ color: colors.muted }}>
+                    Overrides &amp; watermarks are managed in Heroic (GamesConfig), not Steam Launch Options.
                   </div>
                 )}
                 {g.missing ? <div>{g.reason}</div> : g.enabled && <div>{`${VERDICT_LABEL[g.verdict]}. ${g.reason}`}</div>}
@@ -717,7 +733,7 @@ export const Content: FC = () => {
       {gameList("Steam games", state.games.filter(g => !isNonSteam(g)),
         "Install a game with FSR 3.1+, then rescan your library.")}
       {gameList("Non-Steam games", state.games.filter(isNonSteam),
-        "Add a Windows game with FSR 3.1+ to Steam, then rescan your library.")}
+        "Add a Windows game (or Heroic shortcut) with FSR 3.1+ to Steam, then rescan your library.")}
 
       <PanelSection title="All games">
         <PanelSectionRow>
@@ -765,7 +781,7 @@ export const Content: FC = () => {
         <PanelSectionRow>
           <Switch
             label="Add launch option automatically"
-            description={<>Manages WINEDLLOVERRIDES / watermarks per game automatically. Off: leave game launch options alone.{failure(failed.auto_launch_options)}</>}
+            description={<>Manages WINEDLLOVERRIDES / watermarks per game automatically (in Heroic GamesConfig for Heroic shortcuts). Off: leave launch options and Heroic configs alone.{failure(failed.auto_launch_options)}</>}
             checked={settings.auto_launch_options}
             disabled={busy !== null}
             onChange={async on => take(await setSetting("auto_launch_options", on), NAME, "auto_launch_options")}

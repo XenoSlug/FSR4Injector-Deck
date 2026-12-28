@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::gpu::Gpu;
+use crate::launcher::{self, LauncherConfigRecord, LauncherTarget};
 use crate::manifest::{Backup, Entry, Files, Manifest, flag, text};
 use crate::{cyboman, dll, paths};
 
@@ -625,8 +626,11 @@ fn has_watermark(options: &str) -> bool {
     options.split(space).any(|w| w == WATERMARK)
 }
 
-/// Whether we put a watermark option into the game's launch options and it is still there.
+/// Whether we put a watermark option into the game's launch options (or Heroic config) and it is still there.
 pub fn our_watermark(entry: &Entry) -> bool {
+    if let Some(cfg) = &entry.launcher_config {
+        return cfg.has_watermark();
+    }
     let applied = entry.launch_applied.as_deref().unwrap_or("");
     if entry.is_cyboman() {
         return has_cyboman_watermark(applied) && !has_cyboman_watermark(&entry.launch_original);
@@ -1206,6 +1210,55 @@ fn enable_cyboman(
     Ok(new_options.unwrap_or_else(|| strip(options).to_owned()))
 }
 
+/// Enable or switch FSR 4 backend/variant for a Steam/direct `.exe` game or an external launcher (Heroic) game.
+/// For Heroic shortcuts, Steam launch options are never touched; env vars/overrides are written directly
+/// to the launcher's own config file and tracked in `manifest.json`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "single entry point keeps DLL and launcher-config updates synchronized"
+)]
+pub fn enable_variant_with_launcher(
+    manifest: &mut Manifest,
+    appid: u64,
+    target: &str,
+    variant: &str,
+    sources: &VariantSources,
+    options: &str,
+    launch: bool,
+    watermark: bool,
+    launcher_target: Option<&LauncherTarget>,
+) -> Result<(String, Option<String>), EnableError> {
+    let Some(lt) = launcher_target else {
+        let out = enable_variant(
+            manifest, appid, target, variant, sources, options, launch, watermark,
+        )?;
+        return Ok((out, None));
+    };
+
+    let prev_cfg = manifest
+        .entries
+        .get(&appid)
+        .and_then(|e| e.launcher_config.clone());
+    // Install/switch DLLs without touching Steam launch options.
+    enable_variant(manifest, appid, target, variant, sources, "", false, false)?;
+    let is_cyboman = variant != VARIANT_OFFICIAL_LITE;
+    let (record, warning) =
+        match launcher::apply_for_variant(lt, prev_cfg.as_ref(), is_cyboman, launch, watermark) {
+            Ok(res) => res,
+            Err(e) => {
+                // Keep DLL state and launcher config consistent if writing Heroic config fails.
+                let _ = disable(manifest, appid, "");
+                return Err(e.into());
+            }
+        };
+    if let Some(entry) = manifest.entries.get_mut(&appid) {
+        entry.launch_applied = None;
+        entry.launcher_config = Some(record);
+    }
+    manifest.save().map_err(not_saved)?;
+    Ok((options.to_owned(), warning))
+}
+
 /// Enable or switch FSR 4 backend/variant for one game; safely rolls back any different active backend first.
 #[allow(
     clippy::too_many_arguments,
@@ -1361,6 +1414,35 @@ fn roll_back(
             still name files that were removed"
         );
     }
+}
+
+/// Add or take out the watermark in a Heroic config tracked by `manifest.json`.
+pub fn set_watermark_external(
+    manifest: &mut Manifest,
+    appid: u64,
+    on: bool,
+) -> Result<Option<Option<String>>, Error> {
+    let Some(before) = manifest
+        .entries
+        .get(&appid)
+        .filter(|e| e.launcher_config.as_ref().is_some_and(|c| c.managed))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let (updated_cfg, warning) = launcher::set_watermark(
+        before.launcher_config.as_ref().expect("filtered above"),
+        before.is_cyboman(),
+        on,
+    )?;
+    let mut changed = before.clone();
+    changed.launcher_config = Some(updated_cfg);
+    manifest.entries.insert(appid, changed);
+    if let Err(e) = manifest.save() {
+        manifest.entries.insert(appid, before);
+        return Err(not_saved(e));
+    }
+    Ok(Some(warning))
 }
 
 /// Add or take out the appropriate watermark in a game whose launch options we manage.
@@ -1692,6 +1774,9 @@ pub fn finish_pending(manifest: &mut Manifest) -> usize {
     }
     let mut gone_count = 0;
     for (appid, entry) in pending {
+        if let Some(cfg) = &entry.launcher_config {
+            let _ = launcher::rollback(cfg);
+        }
         let stuck = if entry.is_cyboman() {
             let (_, _kept, stuck) = disable_cyboman(&entry, "");
             stuck
@@ -1744,15 +1829,30 @@ pub fn disable(manifest: &mut Manifest, appid: u64, launch_options: &str) -> Off
         let others = others_in(manifest, appid, &entry.target_dir);
         remove_files(&entry, others.as_deref())
     };
+    let launcher_err = entry
+        .launcher_config
+        .as_ref()
+        .and_then(|cfg| launcher::rollback(cfg).err());
 
     keep_stuck(manifest, appid, off, &stuck);
     let saved = manifest.save().or_else(|_| manifest.save());
-    let left = !entry.is_cyboman() && parse(&restored).is_err() && restored.contains(ENTRY);
+    let left = entry.launcher_config.is_none()
+        && !entry.is_cyboman()
+        && parse(&restored).is_err()
+        && restored.contains(ENTRY);
     let mut error = left.then(|| {
         format!(
             "FSR4 is off, but its launch option could not be taken out safely. Remove {ENTRY} in the game's properties."
         )
     });
+    if let Some(e) = launcher_err {
+        let msg = format!(
+            "FSR4 files were restored, but the launcher config could not be reverted ({}).",
+            e.shown()
+        );
+        dk::plugin::warn!("disable {appid}: {msg}");
+        error = Some(msg);
+    }
     if let Err(e) = saved {
         let e = not_saved(e);
         dk::plugin::error!(
@@ -1933,6 +2033,34 @@ fn model(status: &Status) -> String {
 }
 
 const DLO: &str = ".dlo/run";
+
+/// Session verdict for external-launcher (Heroic) Official AMD Lite entries (checks launcher config instead of Steam options).
+pub fn external_session_verdict(
+    status: Option<&Status>,
+    session_start: f64,
+    cfg: &LauncherConfigRecord,
+) -> (&'static str, String) {
+    if session_start != 0.0 && !written_since(status, session_start) {
+        if !launcher::has_amdxc64_override(cfg) {
+            let name = cfg.kind().map_or("external launcher", |k| k.display_name());
+            return (
+                "failed",
+                format!(
+                    "FSR4 Injector was not loaded: amdxc64=n,b is no longer present in {name}'s game config. \
+                     Toggle the game off and on again to repair."
+                ),
+            );
+        }
+        return (
+            "missed",
+            "FSR4 Injector's DLL was not loaded in this session (the game did not start DirectX 12, \
+             or the launcher/runtime ignored its DLL override). If the game was updated or reinstalled, press \
+             Repair FSR4 in all games."
+                .into(),
+        );
+    }
+    verdict(status)
+}
 
 pub fn session_verdict(
     status: Option<&Status>,

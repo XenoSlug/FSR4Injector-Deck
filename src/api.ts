@@ -11,6 +11,7 @@ import { Result, settle } from "@rayek/deckykit/frontend/result";
 
 export type BackendKind = "cyboman" | "native";
 export type VariantId = "off" | "4.1.2l-exact" | "4.1.2l-lossy" | "official-lite";
+export type LauncherKind = "heroic";
 
 export interface Game {
   appid: number;
@@ -27,9 +28,10 @@ export interface Game {
   optiscaler_detected?: boolean;
   upscaler_version?: string | null;
   radv_cswave32?: boolean;
+  launcher?: LauncherKind;
   verdict: "ok" | "changed" | "unused" | "failed" | "unknown";
   reason: string;
-  managed_options?: boolean; // the plugin set this game's launch options
+  managed_options?: boolean; // the plugin manages this game's launch options (or Heroic config)
   watermark?: boolean; // the plugin put a watermark option in them and it is still there
   missing?: boolean; // on, but the last scan did not find it; its name is "App <appid>"
 }
@@ -82,6 +84,7 @@ export type ToggleResult = StateResult & {
   launch_options?: string;
   kept?: string[];
   stuck?: string[];
+  warning?: string;
   pe_mismatch?: boolean;
   detected_version?: string;
   expected_version?: string;
@@ -117,7 +120,7 @@ export const sessionEnded = rpc<[number, string | null], Result<never> & { manag
 export const startupNotice = rpc<[], Result<never>>("startup_notice");
 export const setSetting = rpc<[string, boolean], StateResult>("set_setting");
 export const verifyLibrary = rpc<[], StateResult>("verify_library");
-export const applyWatermark = rpc<[number, string], Result<never> & { launch_options?: string }>("apply_watermark");
+export const applyWatermark = rpc<[number, string], Result<never> & { launch_options?: string; warning?: string }>("apply_watermark");
 export const checkForUpdates = rpc<[channel?: UpdateChannel], UpdateCheck>("check_for_updates");
 export const performUpdate = rpc<[version: string, channel?: UpdateChannel], UpdateDownload>("perform_update");
 

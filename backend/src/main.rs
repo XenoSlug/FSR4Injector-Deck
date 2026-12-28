@@ -21,7 +21,9 @@ mod games;
 #[cfg(test)]
 mod golden;
 mod gpu;
+mod heroic;
 mod install;
+mod launcher;
 mod manifest;
 mod paths;
 mod service;

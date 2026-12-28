@@ -15,6 +15,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::env::Fingerprint;
+use crate::launcher::LauncherConfigRecord;
 
 /// Files by name with their SHA-256.
 pub type Files = IndexMap<String, String>;
@@ -87,6 +88,8 @@ pub struct Entry {
     /// flag goes when it completes) or a turn-off that could not delete every file: the game is off, and
     /// finish_pending takes its files out.
     pub pending: bool,
+    /// External launcher config changes tracked for Heroic shortcuts.
+    pub launcher_config: Option<LauncherConfigRecord>,
     /// The entry as the file has it: saving changes the fields that are different now and leaves the rest.
     saved: Map<String, Value>,
 }
@@ -180,6 +183,9 @@ impl Entry {
             verified: saved.get("verified").and_then(Fingerprint::read),
             failed: saved.get("failed").and_then(failure),
             pending: flag(saved.get("pending")),
+            launcher_config: saved
+                .get("launcher_config")
+                .and_then(LauncherConfigRecord::read),
             saved,
         }
     }
@@ -246,6 +252,13 @@ impl Entry {
             self.failed != was.failed,
             json!(self.failed.as_ref().map(failed)),
         );
+        set(
+            "launcher_config",
+            self.launcher_config != was.launcher_config,
+            self.launcher_config
+                .as_ref()
+                .map_or(Value::Null, LauncherConfigRecord::write),
+        );
         Value::Object(self.saved.clone())
     }
 
@@ -275,6 +288,10 @@ fn check(list: &Value) -> Result<(), String> {
             }
             Some(_) => false,
         };
+        let launcher_ok = match entry.get("launcher_config") {
+            None | Some(Value::Null) => true,
+            Some(v) => LauncherConfigRecord::read(v).is_some(),
+        };
         let good = key.bytes().all(|b| b.is_ascii_digit())
             && key.parse::<u64>().is_ok()
             && entry.get("target_dir").is_some_and(Value::is_string)
@@ -282,7 +299,8 @@ fn check(list: &Value) -> Result<(), String> {
             && entry.get("launch_original").is_none_or(Value::is_string)
             && (applied.is_some_and(Value::is_string) || !flag(applied))
             && backend_ok
-            && backup_ok;
+            && backup_ok
+            && launcher_ok;
         if !good {
             return Err(format!("entry {key:?} is not a game set up by this plugin"));
         }

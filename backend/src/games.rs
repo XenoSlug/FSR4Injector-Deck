@@ -22,7 +22,8 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::paths;
+use crate::launcher::LauncherTarget;
+use crate::{heroic, paths};
 
 pub const UPSCALER_DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
 const FFX_DLLS: [&str; 3] = [
@@ -83,6 +84,10 @@ pub struct Game {
     pub optiscaler_detected: bool,
     pub upscaler_version: Option<String>,
     pub radv_cswave32: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<String>,
+    #[serde(skip)]
+    pub launcher_target: Option<LauncherTarget>,
 }
 
 /// What `find_ffx` discovered in a game folder.
@@ -399,23 +404,20 @@ fn shortcuts(steam_root: &Path) -> Vec<(u64, String, String, String)> {
                 continue;
             };
             let exe = exe.trim().trim_matches('"');
-            // Proton runs only .exe shortcuts; Linux launchers (Heroic, Lutris, scripts) would point the walk at
-            // their own folders or the home directory
-            if exe.starts_with('/') && exe.to_lowercase().ends_with(".exe") {
-                let text = |k: &str| match e.get(k) {
-                    Some(Value::String(s)) => s.clone(),
-                    _ => String::new(),
-                };
+            let text = |k: &str| match e.get(k) {
+                Some(Value::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let options = text("launchoptions");
+            // Proton runs .exe shortcuts directly; Heroic shortcuts resolve via Heroic manifests (Lutris stays skipped).
+            let is_direct_exe = exe.starts_with('/') && exe.to_lowercase().ends_with(".exe");
+            let is_heroic = heroic::match_shortcut(exe, &options).is_some();
+            if is_direct_exe || is_heroic {
                 let name = match text("appname") {
                     name if name.is_empty() => paths::shown(&stem(exe)),
                     name => paths::shown(&name),
                 };
-                found.push((
-                    appid.as_u64().unwrap_or(0),
-                    name,
-                    exe.to_owned(),
-                    text("launchoptions"),
-                ));
+                found.push((appid.as_u64().unwrap_or(0), name, exe.to_owned(), options));
             }
         }
     }
@@ -516,8 +518,12 @@ fn game(
     target: FfxHit,
     anticheat: bool,
     radv_cswave32: bool,
+    launcher_target: Option<LauncherTarget>,
 ) -> Game {
     let ffx_by_amd = ffx_by_amd(&target.target_dir);
+    let launcher = launcher_target
+        .as_ref()
+        .map(|l| l.kind().as_str().to_owned());
     Game {
         appid,
         name,
@@ -531,11 +537,44 @@ fn game(
         optiscaler_detected: target.optiscaler_detected,
         upscaler_version: target.upscaler_version,
         radv_cswave32,
+        launcher,
+        launcher_target,
     }
+}
+
+/// Infer the user's home directory from `<home>/.local/share/Steam` (falling back to `$HOME`).
+fn infer_home(steam_root: &Path) -> Option<PathBuf> {
+    let p = steam_root;
+    if p.file_name().is_some_and(|n| n == "Steam")
+        && let Some(share) = p
+            .parent()
+            .filter(|s| s.file_name().is_some_and(|n| n == "share"))
+        && let Some(local) = share
+            .parent()
+            .filter(|l| l.file_name().is_some_and(|n| n == ".local"))
+        && let Some(home) = local.parent()
+    {
+        return Some(home.to_path_buf());
+    }
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 /// Installed games with an FFX API DLL, sorted by name; `keep`: app ids with FSR 4 on.
 pub fn scan(steam_root: &Path, keep: &HashSet<u64>) -> Vec<Game> {
+    let home = infer_home(steam_root);
+    let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    scan_with_env(steam_root, keep, home.as_deref(), xdg_config.as_deref())
+}
+
+/// Same as `scan`, with explicit home/XDG directories (used by tests for Heroic isolation).
+pub fn scan_with_env(
+    steam_root: &Path,
+    keep: &HashSet<u64>,
+    home: Option<&Path>,
+    xdg_config: Option<&Path>,
+) -> Vec<Game> {
     let mut games = vec![];
     let steam_opts = steam_launch_options(steam_root);
     for lib in libraries(steam_root) {
@@ -590,7 +629,15 @@ pub fn scan(steam_root: &Path, keep: &HashSet<u64>) -> Vec<Game> {
                 let radv = steam_opts
                     .get(&appid)
                     .is_some_and(|opts| crate::env::has_radv_cswave32(opts));
-                games.push(game(appid, title, install_dir, target, anticheat, radv));
+                games.push(game(
+                    appid,
+                    title,
+                    install_dir,
+                    target,
+                    anticheat,
+                    radv,
+                    None,
+                ));
             }
         }
     }
@@ -604,18 +651,25 @@ pub fn scan(steam_root: &Path, keep: &HashSet<u64>) -> Vec<Game> {
         .collect();
     let mut ids: HashSet<u64> = games.iter().map(|g| g.appid).collect();
     let mut registries = HashMap::new();
-    let mut rooted: Vec<(u64, String, String, String)> = shortcuts(steam_root)
-        .into_iter()
-        .filter_map(|(appid, name, exe, options)| {
-            shortcut_root(&exe, &options, &mut registries).map(|root| (appid, name, root, options))
-        })
-        .filter(|(_, _, root, _)| !root.is_empty())
-        .collect();
-    rooted.sort_by_key(|(appid, _, root, _)| {
+    let mut rooted: Vec<(u64, String, String, String, Option<LauncherTarget>)> =
+        shortcuts(steam_root)
+            .into_iter()
+            .filter_map(|(appid, name, exe, options)| {
+                if let Some(h) = heroic::match_shortcut(&exe, &options) {
+                    let home = home?;
+                    let (root, target) = heroic::resolve_install(&h, home, xdg_config)?;
+                    return Some((appid, name, root, options, Some(target)));
+                }
+                shortcut_root(&exe, &options, &mut registries)
+                    .map(|root| (appid, name, root, options, None))
+            })
+            .filter(|(_, _, root, _, _)| !root.is_empty())
+            .collect();
+    rooted.sort_by_key(|(appid, _, root, _, _)| {
         let depth = normpath(root).matches('/').count();
         (!keep.contains(appid), std::cmp::Reverse(depth))
     });
-    for (appid, title, install_dir, options) in rooted {
+    for (appid, title, install_dir, options, launcher_target) in rooted {
         if ids.contains(&appid) || !paths::path(&install_dir).is_dir() {
             continue;
         }
@@ -624,8 +678,23 @@ pub fn scan(steam_root: &Path, keep: &HashSet<u64>) -> Vec<Game> {
             let real = dk::fs::realpath(&abs(&target.target_dir));
             if seen.insert(real) {
                 ids.insert(appid);
-                let radv = crate::env::has_radv_cswave32(&options);
-                games.push(game(appid, title, install_dir, target, anticheat, radv));
+                let radv = match &launcher_target {
+                    Some(LauncherTarget::Heroic {
+                        config_root,
+                        app_name,
+                        ..
+                    }) => heroic::has_radv_cswave32(config_root, app_name),
+                    None => crate::env::has_radv_cswave32(&options),
+                };
+                games.push(game(
+                    appid,
+                    title,
+                    install_dir,
+                    target,
+                    anticheat,
+                    radv,
+                    launcher_target,
+                ));
             }
         }
     }

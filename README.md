@@ -59,7 +59,11 @@ Everything lives in one panel in the Quick Access Menu. Games you leave on **Off
 
 ¹ Upstream [Rayekkk/FSR4Injector](https://github.com/Rayekkk/FSR4Injector) is a separate project maintained by Rayek; it is where non-Steam Deck hardware support lives.
 
-Only DirectX 12 games with FSR 3.1+ (or OptiScaler / FidelityFX SDK 2.x for Cyboman) work. Windows games added to Steam as shortcuts are scanned too; Ubisoft Connect shortcuts from Non Steam Launchers are matched through their Wine prefix registry, while Linux launcher shortcuts (Heroic, Lutris) are skipped.
+Only DirectX 12 games with FSR 3.1+ (or OptiScaler / FidelityFX SDK 2.x for Cyboman) work. Windows games added to Steam as shortcuts are scanned too, including:
+- **Ubisoft Connect** shortcuts from Non Steam Launchers (matched through their Wine prefix registry),
+- **Heroic Games Launcher** *(beta)* shortcuts added to Steam (Flatpak `com.heroicgameslauncher.hgl` and native/AppImage across Epic/Legendary, GOG, Amazon/Nile, and Sideloaded Windows games) — DLL overrides and watermarks are written directly to Heroic's `GamesConfig/<appName>.json` (`enviromentOptions`), leaving Steam launch options untouched.
+
+Lutris shortcuts are currently skipped. Close the Heroic desktop window before toggling games if you notice configs being overwritten on exit.
 
 ## Steam Deck expectations & 800p timings
 

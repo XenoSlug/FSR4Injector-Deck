@@ -490,3 +490,70 @@ test('per-backend Remove downloaded files confirms, rolls back only that backend
   assert.ok(button(tree, 'Accept and download'));
   assert.ok(!button(tree, 'Remove downloaded files'));
 });
+
+test('Heroic games show badge and never touch Steam launch options', async () => {
+  const h = panel();
+  const heroicGame = { ...game, appid: 2500000001, name: 'Heroic AW2', launcher: 'heroic', enabled: false };
+  const tree = await open(h, state({ games: [heroicGame] }));
+  const rendered = text(tree);
+  assert.match(rendered, /Heroic/);
+  assert.match(rendered, /not Steam Launch Options/);
+
+  dropdownOf(tree, 'Heroic AW2').props.onChange({ data: 'official-lite' });
+  await settle();
+  const enabledHeroic = { ...heroicGame, enabled: true, managed_options: true };
+  assert.deepEqual(
+    h.respond('enable_game', ok(state({ games: [enabledHeroic] }), {
+      launch_options: '',
+      warning: 'Heroic appears to be running; close it if changes are overwritten on exit.',
+    })).args,
+    [2500000001, '', 'official-lite', false],
+  );
+  await settle();
+  assert.equal(h.applied.length, 0, 'must not write Steam launch options for Heroic');
+  assert.match(h.toasts.at(-1).body, /Heroic appears to be running/);
+
+  toggleOf(tree, 'Show FSR4 watermark').props.onChange(true);
+  await settle();
+  h.respond('set_setting', ok(state({
+    settings: { auto_launch_options: true, watermark: true, session_toast: false },
+    games: [enabledHeroic],
+  })));
+  await settle();
+  assert.deepEqual(h.respond('apply_watermark', { ok: true, launch_options: '' }).args, [2500000001, '']);
+  await settle();
+  h.respond('get_state', ok(state({
+    settings: { auto_launch_options: true, watermark: true, session_toast: false },
+    games: [enabledHeroic],
+  })));
+  await settle();
+  assert.equal(h.applied.length, 0, 'must not write Steam launch options for Heroic watermark');
+
+  // Remove Official AMD Lite cache: skips read/saveLaunchOptions for Heroic game.
+  h.steam.failRead = 2500000001;
+  button(h.render(), 'Show Official AMD Lite setup').props.onClick();
+  await settle();
+  const removeBtns = all(h.render()).filter(n => n.type === 'ButtonItem' && [].concat(n.props.children).includes('Remove downloaded files'));
+  assert.equal(removeBtns.length, 2);
+  removeBtns[1].props.onClick();
+  await settle();
+  assert.match(String(h.modals.at(-1).props.strDescription), /Official AMD Lite/);
+  h.modals.at(-1).props.onOK();
+  await settle();
+  assert.deepEqual(
+    h.respond('disable_game', ok(state({ games: [{ ...heroicGame, enabled: false, backend: null, variant: 'off' }] }), {
+      launch_options: '',
+    })).args,
+    [2500000001, ''],
+  );
+  await settle();
+  assert.deepEqual(
+    h.respond('remove_backend_cache', ok(state({
+      dll_ready: false,
+      games: [{ ...heroicGame, enabled: false, backend: null, variant: 'off' }],
+    }), { affected: [2500000001], kept: [], stuck: [], warnings: [] })).args,
+    ['native'],
+  );
+  await settle();
+  assert.equal(h.applied.length, 0, 'must not write Steam launch options when removing cache for Heroic');
+});
