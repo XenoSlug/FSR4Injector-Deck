@@ -93,6 +93,7 @@ Horizon Zero Dawn Remastered (`v1.5.89.0`, 1280×800, Very Low preset, Ultra Per
 ### Updating and uninstalling
 
 - **Update:** open **About → Check for updates** and choose **Update to &lt;version&gt;** (choose **Stable** or **Beta** under **Update channel**). Nothing is installed without your confirmation, and your games stay configured.
+- **Remove a backend cache:** each downloaded backend section (**Cyboman RDNA 2 Overrides** and **Official AMD Lite**) includes a **Remove downloaded files** button. Confirming turns off and restores only the games using that backend first (leaving the other backend and the bundled `bin/amdxc64.dll` shim untouched), then deletes its cached files. Re-downloading Official AMD Lite prompts the AMD Software EULA again.
 - **Uninstall:** press **Turn off FSR4 and restore all games** first, then remove the plugin in **Decky Settings → Plugins**.
 
 ## Quick start

@@ -829,6 +829,27 @@ pub fn variant_path(cache_dir: &Path, variant: &str) -> Result<PathBuf, Error> {
     Ok(cache_dir.join(variant).join(DLL_NAME))
 }
 
+/// Remove cached Cyboman Lite variant DLLs and metadata (leaves other backend caches untouched).
+pub fn remove_cache(cache_dir: &Path) -> Result<(), Error> {
+    for variant in VARIANTS {
+        let dir = cache_dir.join(variant);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    for name in [META_FILE.to_owned(), format!("{META_FILE}.last-good")] {
+        let file = cache_dir.join(name);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    sweep_temp(cache_dir);
+    let _ = std::fs::remove_dir(cache_dir); // only succeeds when empty
+    Ok(())
+}
+
 /// Validate cached Cyboman Lite variant DLLs against `meta.json`.
 pub fn status(cache_dir: &Path) -> CacheStatus {
     let Ok(raw) = std::fs::read(cache_dir.join(META_FILE)) else {

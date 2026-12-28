@@ -423,3 +423,70 @@ test('plugin load: SteamOS update notice, and a warning when a session ended wit
   await settle();
   assert.deepEqual([h.toasts.at(-1).title, h.toasts.at(-1).body], ['FSR4 not active', 'fell back to FSR3']);
 });
+
+test('per-backend Remove downloaded files confirms, rolls back only that backend, and hides when absent', async () => {
+  const cyboGame = { ...game, appid: 1817070, name: 'CyboGame', enabled: true, backend: 'cyboman', variant: '4.1.2l-exact' };
+  const amdGame = { ...game, appid: 4, name: 'AmdGame', enabled: true, backend: 'native', variant: 'official-lite' };
+  const h = panel();
+  let tree = await open(h, state({ games: [cyboGame, amdGame] }));
+
+  // Cyboman section has Remove button directly; AMD setup is collapsed until expanded.
+  const cyboRemoveBtns = all(tree).filter(n => n.type === 'ButtonItem' && [].concat(n.props.children).includes('Remove downloaded files'));
+  assert.equal(cyboRemoveBtns.length, 1);
+  cyboRemoveBtns[0].props.onClick();
+  await settle();
+  assert.equal(h.modals.length, 1);
+  assert.match(String(h.modals[0].props.strDescription), /1 game currently using Cyboman RDNA 2/);
+  h.modals[0].props.onOK();
+  await settle();
+  assert.deepEqual(
+    h.respond('disable_game', ok(state({ games: [{ ...cyboGame, enabled: false, backend: null, variant: 'off' }, amdGame] }), {
+      launch_options: DLO,
+    })).args,
+    [1817070, DLO],
+  );
+  await settle();
+  assert.deepEqual(
+    h.respond('remove_backend_cache', ok(state({
+      games: [{ ...cyboGame, enabled: false, backend: null, variant: 'off' }, amdGame],
+      cyboman: { ready: false, tag: '' },
+    }), { affected: [1817070], kept: [], stuck: [], warnings: [] })).args,
+    ['cyboman'],
+  );
+  await settle();
+  tree = h.render();
+  assert.ok(button(tree, 'Download Cyboman RDNA 2'));
+  assert.ok(!all(tree).some(n => n.type === 'ButtonItem' && [].concat(n.props.children).includes('Remove downloaded files')));
+
+  // Expand Official AMD Lite and remove it: modal notes AMD EULA and rolls back only AmdGame.
+  button(tree, 'Show Official AMD Lite setup').props.onClick();
+  await settle();
+  tree = h.render();
+  button(tree, 'Remove downloaded files').props.onClick();
+  await settle();
+  assert.equal(h.modals.length, 2);
+  assert.match(String(h.modals[1].props.strDescription), /1 game currently using Official AMD Lite/);
+  assert.match(String(h.modals[1].props.strDescription), /AMD Software EULA/);
+  h.modals[1].props.onOK();
+  await settle();
+  assert.deepEqual(
+    h.respond('disable_game', ok(state({
+      cyboman: { ready: false, tag: '' },
+      games: [{ ...cyboGame, enabled: false, backend: null, variant: 'off' }, { ...amdGame, enabled: false, backend: null, variant: 'off' }],
+    }), { launch_options: DLO })).args,
+    [4, DLO],
+  );
+  await settle();
+  assert.deepEqual(
+    h.respond('remove_backend_cache', ok(state({
+      dll_ready: false,
+      cyboman: { ready: false, tag: '' },
+      games: [{ ...cyboGame, enabled: false, backend: null, variant: 'off' }, { ...amdGame, enabled: false, backend: null, variant: 'off' }],
+    }), { affected: [4], kept: [], stuck: [], warnings: [] })).args,
+    ['native'],
+  );
+  await settle();
+  tree = h.render();
+  assert.ok(button(tree, 'Accept and download'));
+  assert.ok(!button(tree, 'Remove downloaded files'));
+});

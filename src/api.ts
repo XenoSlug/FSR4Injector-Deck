@@ -86,6 +86,12 @@ export type ToggleResult = StateResult & {
   detected_version?: string;
   expected_version?: string;
 };
+export type RemoveCacheResult = StateResult & {
+  affected?: number[];
+  kept?: string[];
+  stuck?: string[];
+  warnings?: string[];
+};
 
 const rpc = <A extends unknown[], R extends Result<unknown>>(name: string) => {
   const call = callable<A, R>(name);
@@ -101,6 +107,7 @@ export const checkCybomanRelease = rpc<[], StateResult>("check_cyboman_release")
 export const downloadCyboman = rpc<[], StateResult>("download_cyboman");
 export const cybomanProgress = rpc<[], Result<never> & { download?: CybomanDownload; cyboman_ready?: boolean }>("cyboman_progress");
 export const cancelCybomanDownload = rpc<[], StateResult>("cancel_cyboman_download");
+export const removeBackendCache = rpc<[BackendKind], RemoveCacheResult>("remove_backend_cache");
 export const enableGame = rpc<[number, string, VariantId?, boolean?], ToggleResult>("enable_game");
 export const disableGame = rpc<[number, string], ToggleResult>("disable_game");
 const launchOptionsSaved = rpc<[number, string], StateResult>("launch_options_saved");

@@ -134,6 +134,13 @@ fn plugin(fsr4: Rc<Fsr4>, ready: Ready) -> Plugin {
         )
         .rpc(
             &rpc,
+            "remove_backend_cache",
+            &["backend"],
+            &[],
+            on(&fsr4, Fsr4::remove_backend_cache),
+        )
+        .rpc(
+            &rpc,
             "enable_game",
             &["appid", "launch_options"],
             &[

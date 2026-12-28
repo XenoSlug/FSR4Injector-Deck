@@ -67,6 +67,22 @@ pub fn is_valid(path: &Path) -> bool {
         && hash(path).is_ok_and(|sha| sha == RECIPE.sha256)
 }
 
+/// Remove the downloaded `amdxcffx64.dll` (and drop its cached digest). Never touches the bundled `amdxc64.dll` shim.
+pub fn remove_cache(path: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    let entry = seen(path);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    #[cfg(unix)]
+    if let Some(file) = entry {
+        let mut hashed = HASHED.lock().unwrap_or_else(|e| e.into_inner());
+        hashed.retain(|(f, _)| (f.0, f.1) != (file.0, file.1));
+    }
+    Ok(())
+}
+
 /// A file as it was hashed: its device and inode (every game on the drive links one copy), size and time.
 #[cfg(unix)]
 type Seen = (u64, u64, u64, i64, i64);

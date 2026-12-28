@@ -12,7 +12,8 @@ import { INSTALL_HINT, UpdateBanner, UpdateController, UpdateSection } from "@ra
 import {
   applyWatermark, cancelCybomanDownload, cancelDownload, checkCybomanRelease, checkForUpdates, cybomanProgress,
   disableGame, downloadCyboman, downloadDll, downloadProgress, enableGame, Game, getState, performUpdate,
-  readLaunchOptions, saveLaunchOptions, scanGames, setSetting, State, StateResult, VariantId, verifyLibrary,
+  readLaunchOptions, removeBackendCache, saveLaunchOptions, scanGames, setSetting, State, StateResult, VariantId,
+  verifyLibrary,
 } from "./api";
 import {
   ANTICHEAT_WARNING, copyText, CYBOMAN_ONLINE_WARNING, hasLaunchOptionsPlugin, hasRadvCswave32, isCybomanVariant,
@@ -299,6 +300,54 @@ export const Content: FC = () => {
     return null;
   };
 
+  const runRemoveCache = async (backend: "cyboman" | "native") => {
+    if (!state) return;
+    const isCybo = backend === "cyboman";
+    const label = isCybo ? "Cyboman RDNA 2" : "Official AMD Lite";
+    const failKey = isCybo ? "cyboman_remove" : "amd_remove";
+    const targets = state.games.filter(g => g.enabled && (g.backend ?? "native") === backend);
+    setBusy(-1);
+    let restored = 0;
+    let failedCount = 0;
+    for (const [i, g] of targets.entries()) {
+      setBulk({ kind: "off", text: `${i + 1}/${targets.length}` });
+      if (await applyVariant(g, "off")) restored++;
+      else failedCount++;
+    }
+    setBulk(null);
+    const res = take(await removeBackendCache(backend), NAME, failKey);
+    if (res.ok) {
+      if (isCybo) setCybomanCheckMsg("");
+      const extra: string[] = [];
+      if (targets.length) extra.push(`restored ${restored} of ${targets.length} game${targets.length === 1 ? "" : "s"}`);
+      if (failedCount || res.kept?.length || res.stuck?.length) {
+        extra.push("check warnings above for kept or pending files");
+      }
+      if (res.warnings?.length) extra.push(res.warnings.join(" "));
+      notify(NAME, `Removed ${label} downloaded files${extra.length ? ` (${extra.join("; ")})` : ""}.`);
+    }
+    setBusy(null);
+  };
+
+  const confirmRemoveCache = (backend: "cyboman" | "native") => {
+    if (!state) return;
+    const isCybo = backend === "cyboman";
+    const label = isCybo ? "Cyboman RDNA 2" : "Official AMD Lite";
+    const count = state.games.filter(g => g.enabled && (g.backend ?? "native") === backend).length;
+    const eulaNote = isCybo ? "" : " Re-downloading requires accepting the AMD Software EULA again.";
+    const body = count === 0
+      ? `No games currently use ${label}. Remove its downloaded files?${eulaNote}`
+      : `${count} game${count === 1 ? "" : "s"} currently using ${label} will be turned off and restored first, ` +
+        `then the downloaded ${label} files will be removed.${eulaNote}`;
+    confirmAction(
+      `Remove ${label} files?`,
+      body,
+      "Remove",
+      () => { void runRemoveCache(backend); },
+      { destructive: true },
+    );
+  };
+
   const applyAll = async (on: boolean) => {
     if (!state) return;
     const candidates = state.games.filter(g => (on ? !g.enabled && !g.anticheat : g.enabled));
@@ -580,6 +629,15 @@ export const Content: FC = () => {
                 </ActionButton>
               </PanelSectionRow>
             )}
+            <PanelSectionRow>
+              <ActionButton
+                disabled={busy !== null}
+                onClick={() => confirmRemoveCache("cyboman")}
+                description={failure(failed.cyboman_remove) || "Turns off Cyboman games first and deletes cached variants."}
+              >
+                Remove downloaded files
+              </ActionButton>
+            </PanelSectionRow>
           </>
         ) : gpu?.model && (
           <>
@@ -618,7 +676,18 @@ export const Content: FC = () => {
         )}
         {showAmdDetails && (
           state.dll_ready ? (
-            infoRow("AMD FSR4 DLL", "Verified on disk. Pick Official AMD Lite on any compatible game below.")
+            <>
+              {infoRow("AMD FSR4 DLL", "Verified on disk. Pick Official AMD Lite on any compatible game below.")}
+              <PanelSectionRow>
+                <ActionButton
+                  disabled={busy !== null}
+                  onClick={() => confirmRemoveCache("native")}
+                  description={failure(failed.amd_remove) || "Turns off Official AMD Lite games first and deletes amdxcffx64.dll (keeps bin/amdxc64.dll shim)."}
+                >
+                  Remove downloaded files
+                </ActionButton>
+              </PanelSectionRow>
+            </>
           ) : dl.state === "running" ? (
             <>
               <PanelSectionRow>

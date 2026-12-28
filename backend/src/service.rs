@@ -819,6 +819,116 @@ impl Fsr4 {
         Ok(ok(Some(self.state())))
     }
 
+    /// Safely roll back any games configured for `backend` ("cyboman" or "native"), then delete that backend's
+    /// downloaded cache without touching the other backend or the bundled LGPL `bin/amdxc64.dll` shim.
+    pub async fn remove_backend_cache(
+        self: Rc<Self>,
+        (backend,): (String,),
+    ) -> Result<Value, Error> {
+        if backend != install::BACKEND_CYBOMAN && backend != install::BACKEND_NATIVE {
+            return Ok(fail(
+                format!("Unknown backend: {backend}"),
+                Some(self.state()),
+            ));
+        }
+        let is_cyboman = backend == install::BACKEND_CYBOMAN;
+        let _lock = self.lock.lock().await;
+        let problem = self.manifest.borrow().problem.clone();
+        if !problem.is_empty() {
+            return Ok(fail(problem, Some(self.state())));
+        }
+        let downloading = if is_cyboman {
+            self.cyboman_download.borrow().state == Phase::Running
+        } else {
+            self.download.borrow().state == Phase::Running
+        };
+        if downloading {
+            return Ok(fail(
+                "Stop the download before removing cached files.",
+                Some(self.state()),
+            ));
+        }
+
+        let affected: Vec<u64> = self
+            .manifest
+            .borrow()
+            .entries
+            .iter()
+            .filter(|(_, e)| !e.pending && e.is_cyboman() == is_cyboman)
+            .map(|(appid, _)| *appid)
+            .collect();
+        let folders: Vec<PathBuf> = {
+            let manifest = self.manifest.borrow();
+            affected
+                .iter()
+                .filter_map(|id| manifest.entries.get(id))
+                .map(|e| paths::path(&e.target_dir))
+                .collect()
+        };
+        remove_leftovers(folders).await;
+
+        let ids = affected.clone();
+        let (kept, stuck, warnings) = self
+            .change(move |manifest| {
+                let (mut kept, mut stuck, mut warnings) = (vec![], vec![], vec![]);
+                for appid in ids {
+                    let off = install::disable(manifest, appid, "");
+                    kept.extend(off.kept);
+                    stuck.extend(off.stuck);
+                    if let Some(err) = off.error {
+                        warnings.push(err);
+                    }
+                }
+                Ok((kept, stuck, warnings))
+            })
+            .await?;
+
+        let cache_res = if is_cyboman {
+            let dir = self.paths.cyboman_dir();
+            dk::blocking(move || cyboman::remove_cache(&dir)).await
+        } else {
+            let path = self.paths.ffx();
+            dk::blocking(move || dll::remove_cache(&path)).await
+        };
+        self.check_library().await;
+        if let Err(e) = cache_res {
+            let why = format!("Could not remove cached {backend} files ({}).", e.shown());
+            error!("{why}");
+            return Ok(add(
+                fail(why, Some(self.state())),
+                json!({
+                    "affected": affected,
+                    "kept": kept,
+                    "stuck": stuck,
+                    "warnings": warnings,
+                }),
+            ));
+        }
+        if is_cyboman {
+            *self.cyboman.borrow_mut() = cyboman::CacheStatus::default();
+            *self.cyboman_release.borrow_mut() = None;
+            *self.cyboman_download.borrow_mut() = CybomanDownload::new(Phase::Idle);
+        } else {
+            self.dll_ok.set(false);
+            *self.download.borrow_mut() = Download::new(Phase::Idle);
+        }
+        info!(
+            "removed {backend} cache (restored {} game(s), kept={:?}, stuck={:?})",
+            affected.len(),
+            kept,
+            stuck
+        );
+        Ok(add(
+            ok(Some(self.state())),
+            json!({
+                "affected": affected,
+                "kept": kept,
+                "stuck": stuck,
+                "warnings": warnings,
+            }),
+        ))
+    }
+
     pub async fn verify_library(self: Rc<Self>, (): ()) -> Result<Value, Error> {
         self.check_library().await;
         self.scan_and_follow().await?;

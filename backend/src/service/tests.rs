@@ -1428,3 +1428,228 @@ fn an_update_that_is_refused_can_be_asked_for_again() {
     assert_ne!(refused["error"], dk::rpc::UNEXPECTED);
     assert_eq!(ask(), refused);
 }
+
+/// Seed a valid Cyboman cache directory with exact + lossy dummy DLLs and `meta.json`.
+fn seed_cyboman_cache(dir: &Path) -> (std::path::PathBuf, String) {
+    let exact_dir = dir.join("4.1.2l-exact");
+    let lossy_dir = dir.join("4.1.2l-lossy");
+    std::fs::create_dir_all(&exact_dir).unwrap();
+    std::fs::create_dir_all(&lossy_dir).unwrap();
+    let exact_bytes = b"cyboman-exact-dll";
+    let lossy_bytes = b"cyboman-lossy-dll";
+    let exact_path = exact_dir.join(cyboman::DLL_NAME);
+    let lossy_path = lossy_dir.join(cyboman::DLL_NAME);
+    std::fs::write(&exact_path, exact_bytes).unwrap();
+    std::fs::write(&lossy_path, lossy_bytes).unwrap();
+    let exact_sha = dk::fs::sha256(exact_bytes);
+    let lossy_sha = dk::fs::sha256(lossy_bytes);
+    let meta = json!({
+        "release_tag": "dll-2026-12-01",
+        "extracted_from": "7z",
+        "asset_name": "fsr4.1.2-igpu-cyboman-rdna2-test.7z",
+        "asset_sha256": "0".repeat(64),
+        "variants": {
+            "4.1.2l-exact": {
+                "sha256": exact_sha,
+                "size": exact_bytes.len(),
+                "pe_version": cyboman::EXPECTED_PE_VERSION,
+            },
+            "4.1.2l-lossy": {
+                "sha256": lossy_sha,
+                "size": lossy_bytes.len(),
+                "pe_version": cyboman::EXPECTED_PE_VERSION,
+            },
+        },
+    });
+    std::fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    (exact_path, exact_sha)
+}
+
+#[test]
+fn remove_backend_cache_is_isolated_and_preserves_shim_and_other_backend() {
+    let dir = TempDir::new();
+    let (fsr4, plugin) = with_game(&dir);
+    let cybo_dir = fsr4.paths.cyboman_dir();
+    seed_cyboman_cache(&cybo_dir);
+    *fsr4.cyboman.borrow_mut() = cyboman::status(&cybo_dir);
+    assert!(fsr4.cyboman.borrow().ready);
+
+    // Add a second game configured for Cyboman.
+    let cybo_game = dir.join("home/cybo_game");
+    std::fs::create_dir_all(&cybo_game).unwrap();
+    let orig_upscaler = b"original-upscaler-bytes";
+    std::fs::write(cybo_game.join(install::UPSCALER_DLL), orig_upscaler).unwrap();
+    fsr4.games.borrow_mut().push(games::Game {
+        appid: 71,
+        name: "CyboGame".into(),
+        install_dir: cybo_game.to_str().unwrap().into(),
+        target_dir: cybo_game.to_str().unwrap().into(),
+        ffx_dll: install::UPSCALER_DLL.into(),
+        anticheat: false,
+        ffx_by_amd: true,
+        native_eligible: true,
+        cyboman_eligible: true,
+        optiscaler_detected: true,
+        upscaler_version: None,
+        radv_cswave32: false,
+    });
+
+    // Enable Official AMD Lite on 70 and Cyboman on 71.
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![json!(70), json!(""), json!("official-lite"), json!(false)]
+            )
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![json!(71), json!(""), json!("4.1.2l-exact"), json!(true)]
+            )
+            .unwrap()["ok"],
+        true
+    );
+
+    // Remove Cyboman: rolls back 71 and deletes Cyboman cache; 70 + AMD cache + shim untouched.
+    let rem_c = plugin
+        .call("remove_backend_cache", vec![json!("cyboman")])
+        .unwrap();
+    assert_eq!(rem_c["ok"], true, "{rem_c}");
+    assert_eq!(rem_c["affected"], json!([71]));
+    assert!(!cybo_dir.exists());
+    assert_eq!(rem_c["state"]["cyboman"]["ready"], false);
+    assert_eq!(
+        std::fs::read(cybo_game.join(install::UPSCALER_DLL)).unwrap(),
+        orig_upscaler
+    );
+    assert!(!cybo_game.join(install::UPSCALER_BACKUP).exists());
+    assert!(fsr4.manifest.borrow().entries.contains_key(&70));
+    assert!(!fsr4.manifest.borrow().entries.contains_key(&71));
+    assert!(fsr4.paths.ffx().is_file());
+    assert!(fsr4.paths.shim().is_file());
+
+    // Re-seed Cyboman + re-enable 71, then remove Official AMD Lite: 70 rolled back, AMD DLL gone,
+    // bundled bin/amdxc64.dll shim preserved, Cyboman cache + game 71 untouched.
+    seed_cyboman_cache(&cybo_dir);
+    *fsr4.cyboman.borrow_mut() = cyboman::status(&cybo_dir);
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![json!(71), json!(""), json!("4.1.2l-exact"), json!(true)]
+            )
+            .unwrap()["ok"],
+        true
+    );
+    let rem_n = plugin
+        .call("remove_backend_cache", vec![json!("native")])
+        .unwrap();
+    assert_eq!(rem_n["ok"], true, "{rem_n}");
+    assert_eq!(rem_n["affected"], json!([70]));
+    assert!(!fsr4.paths.ffx().exists());
+    assert_eq!(rem_n["state"]["dll_ready"], false);
+    assert!(fsr4.paths.shim().is_file(), "bundled shim must stay intact");
+    assert_eq!(rem_n["state"]["shim_ready"], true);
+    assert!(fsr4.manifest.borrow().entries.contains_key(&71));
+    assert!(!fsr4.manifest.borrow().entries.contains_key(&70));
+    assert!(cybo_dir.join("meta.json").is_file());
+    assert_eq!(rem_n["state"]["cyboman"]["ready"], true);
+
+    // Removing with 0 active games succeeds cleanly too.
+    let rem_empty = plugin
+        .call("remove_backend_cache", vec![json!("native")])
+        .unwrap();
+    assert_eq!(rem_empty["ok"], true);
+    assert_eq!(rem_empty["affected"], json!([]));
+}
+
+#[test]
+fn remove_backend_cache_keeps_externally_modified_and_missing_game_guards() {
+    let dir = TempDir::new();
+    let (fsr4, plugin) = with_game(&dir);
+    let cybo_dir = fsr4.paths.cyboman_dir();
+    seed_cyboman_cache(&cybo_dir);
+    *fsr4.cyboman.borrow_mut() = cyboman::status(&cybo_dir);
+
+    let cybo_game = dir.join("home/cybo_mod");
+    std::fs::create_dir_all(&cybo_game).unwrap();
+    std::fs::write(cybo_game.join(install::UPSCALER_DLL), b"orig").unwrap();
+    fsr4.games.borrow_mut().push(games::Game {
+        appid: 72,
+        name: "Modded".into(),
+        install_dir: cybo_game.to_str().unwrap().into(),
+        target_dir: cybo_game.to_str().unwrap().into(),
+        ffx_dll: install::UPSCALER_DLL.into(),
+        anticheat: false,
+        ffx_by_amd: true,
+        native_eligible: true,
+        cyboman_eligible: true,
+        optiscaler_detected: true,
+        upscaler_version: None,
+        radv_cswave32: false,
+    });
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![json!(72), json!(""), json!("4.1.2l-exact"), json!(true)]
+            )
+            .unwrap()["ok"],
+        true
+    );
+    // Simulate external game update replacing the DLL.
+    std::fs::write(cybo_game.join(install::UPSCALER_DLL), b"external-update").unwrap();
+
+    // Enable Official AMD Lite on 70, then move its game folder inside a missing steamapps/common path.
+    assert_eq!(
+        plugin
+            .call(
+                "enable_game",
+                vec![json!(70), json!(""), json!("official-lite"), json!(false)]
+            )
+            .unwrap()["ok"],
+        true
+    );
+    let missing = dir.join("gone/steamapps/common/Missing");
+    if let Some(e) = fsr4.manifest.borrow_mut().entries.get_mut(&70) {
+        e.target_dir = missing.to_str().unwrap().into();
+    }
+    fsr4.manifest.borrow_mut().save().unwrap();
+
+    let rem_c = plugin
+        .call("remove_backend_cache", vec![json!("cyboman")])
+        .unwrap();
+    assert_eq!(rem_c["ok"], true);
+    assert!(
+        rem_c["kept"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == install::UPSCALER_DLL),
+        "{rem_c}"
+    );
+    assert_eq!(
+        std::fs::read(cybo_game.join(install::UPSCALER_DLL)).unwrap(),
+        b"external-update"
+    );
+    assert!(!cybo_dir.exists());
+
+    let rem_n = plugin
+        .call("remove_backend_cache", vec![json!("native")])
+        .unwrap();
+    assert_eq!(rem_n["ok"], true);
+    assert!(!rem_n["stuck"].as_array().unwrap().is_empty(), "{rem_n}");
+    assert!(
+        fsr4.manifest
+            .borrow()
+            .entries
+            .get(&70)
+            .is_some_and(|e| e.pending),
+        "missing game must keep pending retry record"
+    );
+    assert!(!fsr4.paths.ffx().exists());
+}
