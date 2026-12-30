@@ -2,6 +2,16 @@
 
 All notable changes to FSR4 Injector, newest first.
 
+## [2.2.0-pre.1] - 2026-12-31
+
+Beta pre-release adding Heroic Games Launcher support and per-backend cache removal. *(Lutris shortcuts remain skipped in this build.)*
+
+### ✨ Added
+
+- **Heroic Games Launcher (beta):** Detects Flatpak (`com.heroicgameslauncher.hgl`) and native/AppImage `heroic://launch` shortcuts added to Steam across Epic/Legendary, GOG, Amazon/Nile, and Sideloaded Windows games (skipping native Linux/macOS installs). Manages overrides and watermarks directly inside Heroic's `GamesConfig/<appName>.json` (`enviromentOptions`), seeding new configs from `defaultSettings`, checking `RADV_PERFTEST=cswave32` against effective settings, warning if Heroic's desktop GUI is open, and cleanly rolling back without touching Steam launch options.
+- **Cache removal:** Added **Remove downloaded files** buttons inside both the **Cyboman RDNA 2 Overrides** and **Official AMD Lite** sections with confirmation modals. Rolls back only games using the targeted backend first (including Heroic configs), preserves modified/missing game guardrails, leaves the other backend and bundled `bin/amdxc64.dll` shim intact, and re-arms the AMD Software EULA prompt when Official AMD Lite is removed.
+- **Security:** Added `SECURITY.md` documenting supported versions, scope, and GitHub Private Vulnerability Reporting.
+
 ## [2.1.1] - 2026-12-26
 
 Synced upstream FSR4 Injector `2.0.1` (`DeckyKit-RS v1.1.0`).
